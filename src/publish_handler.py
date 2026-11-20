@@ -17,7 +17,7 @@ import argparse
 import logging
 import tempfile
 import requests
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List, Tuple
 
 from storage_utils import (
     find_row_by_post_id,

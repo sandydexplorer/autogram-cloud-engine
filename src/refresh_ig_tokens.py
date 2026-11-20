@@ -13,7 +13,7 @@ import os
 import sys
 import logging
 import requests
-from typing import Dict, Any
+from typing import Dict, Any, Optional, List
 
 from storage_utils import (
     get_token_for_niche,
