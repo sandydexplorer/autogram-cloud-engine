@@ -167,7 +167,8 @@ def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optiona
     file_obj = drive_service.files().create(
         body=file_metadata,
         media_body=media,
-        fields="id"
+        fields="id",
+        supportsAllDrives=True
     ).execute()
 
     drive_id = file_obj.get("id")
