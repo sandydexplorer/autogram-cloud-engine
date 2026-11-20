@@ -78,4 +78,25 @@ jobs:
             ROW_ID="${{ github.event.inputs.row_id }}"
           fi
           echo "Processing Action: $ACTION for Row ID: $ROW_ID"
-          python src/publish_handler.py --action "$ACTION" --row_id "$ROW_ID"
+          set -o pipefail
+          python src/publish_handler.py --action "$ACTION" --row_id "$ROW_ID" 2>&1 | tee /tmp/pipeline.log
+
+      - name: Failure Doctor Diagnosis
+        if: failure()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+        run: |
+          python src/failure_doctor.py \
+            --workflow "02_publish_handler" \
+            --log-file "/tmp/pipeline.log" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"

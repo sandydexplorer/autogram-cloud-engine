@@ -1,0 +1,74 @@
+name: 03 Daily 10 PM IST Engagement Digest
+
+on:
+  schedule:
+    # 10:00 PM IST (16:30 UTC)
+    - cron: '30 16 * * *'
+  workflow_dispatch:
+    inputs:
+      silent_if_empty:
+        description: 'Skip Telegram alert if no comments are found'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  engagement_digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Execute Daily Engagement & Comment Scan CLI
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN_1: ${{ secrets.YT_REFRESH_TOKEN_1 }}
+          YT_REFRESH_TOKEN_2: ${{ secrets.YT_REFRESH_TOKEN_2 }}
+          YT_REFRESH_TOKEN_3: ${{ secrets.YT_REFRESH_TOKEN_3 }}
+          IG_USER_ID_1: ${{ secrets.IG_USER_ID_1 }}
+          IG_ACCESS_TOKEN_1: ${{ secrets.IG_ACCESS_TOKEN_1 }}
+          IG_USER_ID_2: ${{ secrets.IG_USER_ID_2 }}
+          IG_ACCESS_TOKEN_2: ${{ secrets.IG_ACCESS_TOKEN_2 }}
+          IG_USER_ID_3: ${{ secrets.IG_USER_ID_3 }}
+          IG_ACCESS_TOKEN_3: ${{ secrets.IG_ACCESS_TOKEN_3 }}
+        run: |
+          set -o pipefail
+          SILENT_FLAG=""
+          if [ "${{ github.event.inputs.silent_if_empty }}" = "true" ]; then
+            SILENT_FLAG="--silent-if-empty"
+          fi
+          echo "Scanning 24-hour YouTube & Instagram interactions..."
+          python src/engagement_digest.py $SILENT_FLAG 2>&1 | tee /tmp/pipeline.log
+
+      - name: Failure Doctor Diagnosis
+        if: failure()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python src/failure_doctor.py \
+            --workflow "03_daily_engagement_digest" \
+            --log-file "/tmp/pipeline.log" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"

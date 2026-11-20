@@ -56,7 +56,9 @@ SHEET_COLUMNS = [
     "Drive_Archive_ID",
     "YouTube_Video_ID",
     "Instagram_Media_ID",
-    "Error_Log"
+    "Error_Log",
+    "CTA_Keyword",
+    "Guide_Reply_Text"
 ]
 
 CONFIG_TOKEN_COLUMNS = [

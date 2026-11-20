@@ -40,11 +40,12 @@ def publish_to_instagram_reels(
     ig_user_id: str,
     access_token: str,
     video_url: str,
-    caption: str
+    caption: str,
+    cover_url: Optional[str] = None
 ) -> str:
     """
     Publishes a Reel to Instagram Creator Account via Graph API:
-    1. Creates Reel Container with direct HTTPS .mp4 URL (from Cloudinary).
+    1. Creates Reel Container with direct HTTPS .mp4 URL (from Cloudinary) and optional cover_url.
     2. Polls container status until FINISHED.
     3. Publishes container.
     Returns Instagram Media ID.
@@ -66,6 +67,10 @@ def publish_to_instagram_reels(
         "caption": caption,
         "access_token": access_token
     }
+    if cover_url:
+        logger.info(f"Attaching custom cover URL to Instagram Reel container: {cover_url}")
+        payload["cover_url"] = cover_url
+
     resp = requests.post(create_url, data=payload, timeout=60)
     if resp.status_code != 200:
         raise RuntimeError(f"Instagram Container creation failed: {resp.text}")
@@ -247,13 +252,15 @@ def handle_action(action: str, row_id: str):
 
     # Schema mapping:
     # 0: Post_ID, 1: Timestamp_IST, 2: Niche, 3: Topic_Title, 4: Script_Hook,
-    # 5: Full_Script, 6: Broll_Queries, 7-10: Visual cards, 11: Status,
-    # 12: Telegram_Msg_ID, 13: Public_MP4_URL, 14: Cloudinary_Public_ID, 15: Media_License_Log
+    # 5: Full_Script, 6: Broll_Queries, 7: Caption, 8: Hashtags, 9: Cover_URL,
+    # 10: Category_Pill, 11: Status, 12: Telegram_Msg_ID, 13: Public_MP4_URL,
+    # 14: Cloudinary_Public_ID, 15: Media_License_Log
     niche = row[2]
     topic_title = row[3]
     full_script = row[5]
     caption_text = row[7] if len(row) > 7 and row[7] else ""
     hashtags_str = row[8] if len(row) > 8 and row[8] else ""
+    cover_url = row[9] if len(row) > 9 and row[9].startswith("http") else None
     public_mp4_url = row[13] if len(row) > 13 else ""
     cloudinary_public_id = row[14] if len(row) > 14 else ""
 
@@ -262,6 +269,8 @@ def handle_action(action: str, row_id: str):
     # --------------------------------------------------------------------------
     if action == "reject":
         delete_from_cloudinary(cloudinary_public_id)
+        if cloudinary_public_id:
+            delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}")
         update_content_schedule_status(row_num, status="REJECTED")
         send_telegram_feedback(
             f"❌ *POST REJECTED & DISCARDED*\n\n"
@@ -276,6 +285,8 @@ def handle_action(action: str, row_id: str):
     # --------------------------------------------------------------------------
     if action == "regen":
         delete_from_cloudinary(cloudinary_public_id)
+        if cloudinary_public_id:
+            delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}")
         update_content_schedule_status(row_num, status="REGENERATING")
         send_telegram_feedback(
             f"🔄 *REGENERATING CONCEPT & SCRIPT*\n\n"
@@ -320,7 +331,8 @@ def handle_action(action: str, row_id: str):
                     ig_user_id=ig_user_id,
                     access_token=ig_token,
                     video_url=public_mp4_url,
-                    caption=ig_caption
+                    caption=ig_caption,
+                    cover_url=cover_url
                 )
 
             # 3. YouTube Shorts Publish (Video-matched title, description & hashtags)
@@ -339,6 +351,8 @@ def handle_action(action: str, row_id: str):
 
             # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
             delete_from_cloudinary(cloudinary_public_id)
+            if cloudinary_public_id:
+                delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}")
 
             # 6. Update Master Google Sheet
             update_content_schedule_status(

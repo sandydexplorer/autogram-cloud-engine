@@ -2,12 +2,12 @@ name: 01 Daily Trend Scout & Video Render
 
 on:
   schedule:
-    # 06:00 AM IST (00:30 UTC) -> indian_finance
-    - cron: '30 0 * * *'
-    # 06:10 AM IST (00:40 UTC) -> ai_workflows
-    - cron: '40 0 * * *'
-    # 06:20 AM IST (00:50 UTC) -> desi_fitness
-    - cron: '50 0 * * *'
+    # 06:45 AM IST (01:15 UTC) -> desi_fitness (ready before 7:30 AM peak)
+    - cron: '15 1 * * *'
+    # 12:15 PM IST (06:45 UTC) -> ai_workflows (ready before 1:00 PM lunch peak)
+    - cron: '45 6 * * *'
+    # 06:45 PM IST (13:15 UTC) -> indian_finance (ready before 7:30 PM evening peak)
+    - cron: '15 13 * * *'
   workflow_dispatch:
     inputs:
       niche:
@@ -68,14 +68,63 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             SELECTED_NICHE="${{ github.event.inputs.niche }}"
           else
-            UTC_MIN=$(date -u +%M)
-            if [ "$UTC_MIN" -ge 45 ]; then
+            UTC_HOUR=$(date -u +%H)
+            if [ "$UTC_HOUR" = "01" ] || [ "$UTC_HOUR" = "1" ]; then
               SELECTED_NICHE="desi_fitness"
-            elif [ "$UTC_MIN" -ge 35 ]; then
+            elif [ "$UTC_HOUR" = "06" ] || [ "$UTC_HOUR" = "6" ]; then
               SELECTED_NICHE="ai_workflows"
-            else
+            elif [ "$UTC_HOUR" = "13" ]; then
               SELECTED_NICHE="indian_finance"
+            else
+              # Fallback if cron has slight timing jitter
+              UTC_MIN=$(date -u +%M)
+              if [ "$UTC_MIN" -ge 40 ]; then
+                SELECTED_NICHE="ai_workflows"
+              elif [ "$UTC_MIN" -ge 20 ]; then
+                SELECTED_NICHE="indian_finance"
+              else
+                SELECTED_NICHE="desi_fitness"
+              fi
             fi
           fi
           echo "Triggering Trend Scout & Render for Niche: $SELECTED_NICHE"
-          python src/trend_and_render.py --niche "$SELECTED_NICHE"
+          set -o pipefail
+          python src/trend_and_render.py --niche "$SELECTED_NICHE" 2>&1 | tee /tmp/pipeline.log
+
+      - name: Failure Doctor Diagnosis
+        if: failure()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+          DRIVE_ARCHIVE_FOLDER_ID: ${{ secrets.DRIVE_ARCHIVE_FOLDER_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SELECTED_NICHE="${{ github.event.inputs.niche }}"
+          else
+            UTC_HOUR=$(date -u +%H)
+            if [ "$UTC_HOUR" = "01" ] || [ "$UTC_HOUR" = "1" ]; then
+              SELECTED_NICHE="desi_fitness"
+            elif [ "$UTC_HOUR" = "06" ] || [ "$UTC_HOUR" = "6" ]; then
+              SELECTED_NICHE="ai_workflows"
+            elif [ "$UTC_HOUR" = "13" ]; then
+              SELECTED_NICHE="indian_finance"
+            else
+              SELECTED_NICHE="unknown"
+            fi
+          fi
+          python src/failure_doctor.py \
+            --workflow "01_daily_trend_and_render" \
+            --niche "$SELECTED_NICHE" \
+            --log-file "/tmp/pipeline.log" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"

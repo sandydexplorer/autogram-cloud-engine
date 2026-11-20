@@ -21,7 +21,7 @@ import shutil
 import asyncio
 import logging
 import subprocess
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 
 import requests
 import numpy as np
@@ -106,7 +106,7 @@ def _is_highlight_word(word: str) -> bool:
 def _build_kinetic_ass_subtitles(word_boundaries: List[Tuple[float, float, str]], full_script: str, ass_path: str):
     """
     Constructs a professional ASS subtitle script with word-by-word / 2-3 word kinetic styling:
-    - Safe zone: centered at x=540, y=1150 (above UI bars, below center)
+    - Safe zone: centered at x=540, y=1500 (lower safe zone y=1380-1580, above bottom app UI)
     - Font: 74pt Bold, White with 8px solid black outline
     - Highlights key numbers/terms in electric yellow (&H0000FFFF&)
     """
@@ -160,7 +160,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             line_text = " ".join(formatted_words)
             start_str = format_ass_time(start_t)
             end_str = format_ass_time(end_t)
-            events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1150)}}{line_text}")
+            events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1500)}}{line_text}")
     else:
         # Fallback if edge-tts word boundary events were not emitted
         words = full_script.split()
@@ -184,7 +184,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 line_text = " ".join(formatted)
                 start_str = format_ass_time(start_t)
                 end_str = format_ass_time(end_t)
-                events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1150)}}{line_text}")
+                events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1500)}}{line_text}")
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(ass_header + "\n".join(events) + "\n")
@@ -273,44 +273,82 @@ def get_video_dimensions(file_path: str) -> Tuple[int, int]:
         return 1920, 1080
 
 
-def normalize_clip_to_vertical(raw_clip_path: str, output_clip_path: str, duration_sec: float = 4.0):
+def normalize_clip_to_vertical(
+    raw_clip_path: str,
+    output_clip_path: str,
+    duration_sec: float = 4.0,
+    banner_overlay_path: Optional[str] = None
+):
     """
     Normalizes any video clip to 1080x1920 30fps:
-    - If clip is vertical (aspect ratio <= 9:16 + 0.05): center-scales cleanly to 1080x1920.
-    - If clip is wider than 9:16: does NOT center-crop into macro details. Instead, scales
-      the clip to fit 1080px width (scale=1080:-2) centered over a blurred, darkened
-      1080x1920 copy of itself (boxblur=20:5) to maintain full context and scene depth.
+    - If clip is vertical (aspect ratio <= 9:16 + 0.05):
+      Render it cleanly full-screen (1080x1920) WITHOUT forcing top/bottom banners.
+    - If clip is wider than 9:16 (landscape or square):
+      Scale to 1080px width (scale=1080:-2) centered over a blurred, darkened 1080x1920
+      copy of itself (boxblur=20:5,eq=brightness=-0.15).
+      If banner_overlay_path is provided, overlay the high-contrast headline banner
+      and key callout onto the top and bottom blurred gaps.
     """
     w, h = get_video_dimensions(raw_clip_path)
     aspect = w / max(1, h)
     target_aspect = 1080.0 / 1920.0  # 0.5625
 
     if aspect <= (target_aspect + 0.05):
-        # Clip is already vertical
-        filter_complex = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30"
-        filter_args = ["-vf", filter_complex]
+        # Clip is already vertical: render full-screen cleanly without banners
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", raw_clip_path,
+            "-an",
+            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30",
+            "-t", f"{duration_sec:.2f}",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p",
+            output_clip_path
+        ]
     else:
-        # Clip is wider than 9:16 (landscape 16:9, square 1:1, etc.)
-        # Background: blurred & darkened 1080x1920. Foreground: scaled to fit 1080 width, centered.
-        filter_complex = (
-            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
-            "boxblur=20:5,eq=brightness=-0.15[bg];"
-            "[0:v]scale=1080:-2[fg];"
-            "[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30[v]"
-        )
-        filter_args = ["-filter_complex", filter_complex, "-map", "[v]"]
+        # Clip is landscape or square: blurred background fit + centered foreground
+        if banner_overlay_path and os.path.exists(banner_overlay_path):
+            filter_complex = (
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+                "boxblur=20:5,eq=brightness=-0.15[bg];"
+                "[0:v]scale=1080:-2[fg];"
+                "[bg][fg]overlay=(W-w)/2:(H-h)/2[composite];"
+                "[composite][1:v]overlay=0:0,fps=30[v]"
+            )
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", raw_clip_path,
+                "-i", banner_overlay_path,
+                "-an",
+                "-filter_complex", filter_complex,
+                "-map", "[v]",
+                "-t", f"{duration_sec:.2f}",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p",
+                output_clip_path
+            ]
+        else:
+            filter_complex = (
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+                "boxblur=20:5,eq=brightness=-0.15[bg];"
+                "[0:v]scale=1080:-2[fg];"
+                "[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30[v]"
+            )
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", raw_clip_path,
+                "-an",
+                "-filter_complex", filter_complex,
+                "-map", "[v]",
+                "-t", f"{duration_sec:.2f}",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p",
+                output_clip_path
+            ]
 
-    cmd = [
-        "ffmpeg", "-y",
-        "-i", raw_clip_path,
-        "-an",
-        *filter_args,
-        "-t", f"{duration_sec:.2f}",
-        "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-pix_fmt", "yuv420p",
-        output_clip_path
-    ]
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
@@ -413,12 +451,20 @@ def _fetch_pixabay_image(query: str, api_key: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def download_broll_clip(query: str, output_clip_path: str, pixabay_key: str, duration_sec: float = 4.0) -> Dict[str, Any]:
+def download_broll_clip(
+    query: str,
+    output_clip_path: str,
+    pixabay_key: str,
+    duration_sec: float = 4.0,
+    banner_overlay_path: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Fetches B-roll clip using Pixabay as the primary engine:
     1. Tries Pixabay Videos API (orientation=vertical first, general fallback).
     2. If fewer hits, falls back to Pixabay Images API (orientation=vertical) with Ken Burns zoompan.
-    3. Normalizes to 1080x1920: wider clips fit 1080px over a blurred, darkened background (boxblur=20:5).
+    3. Normalizes to 1080x1920:
+       - Vertical clips: full-screen, no banners.
+       - Wider clips: fit 1080px over blurred background (boxblur=20:5) + overlay top banner and key callouts.
     4. Mutes all audio (-an) and logs provenance ID, creator, and URL.
     5. Fallback: procedural synthetic background if API is offline.
     """
@@ -451,12 +497,12 @@ def download_broll_clip(query: str, output_clip_path: str, pixabay_key: str, dur
                         anim_tmp_path
                     ]
                     subprocess.run(anim_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                    normalize_clip_to_vertical(anim_tmp_path, output_clip_path, duration_sec)
+                    normalize_clip_to_vertical(anim_tmp_path, output_clip_path, duration_sec, banner_overlay_path=banner_overlay_path)
                     if os.path.exists(anim_tmp_path):
                         os.remove(anim_tmp_path)
                 else:
                     logger.info(f"Normalizing Pixabay video stream (ID: {meta['id']}) to vertical...")
-                    normalize_clip_to_vertical(raw_download_path, output_clip_path, duration_sec)
+                    normalize_clip_to_vertical(raw_download_path, output_clip_path, duration_sec, banner_overlay_path=banner_overlay_path)
 
                 if os.path.exists(raw_download_path):
                     os.remove(raw_download_path)
@@ -482,6 +528,216 @@ def download_broll_clip(query: str, output_clip_path: str, pixabay_key: str, dur
         "creator": "AutoGram Synthetic Engine",
         "url": "https://github.com/autogram-cloud-engine/procedural"
     }
+
+
+def _get_font(size: int, bold: bool = True):
+    possible_fonts = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:\\Windows\\Fonts\\arialbd.ttf" if bold else "C:\\Windows\\Fonts\\arial.ttf"
+    ]
+    for pf in possible_fonts:
+        if os.path.exists(pf):
+            try:
+                return ImageFont.truetype(pf, size)
+            except Exception:
+                pass
+    try:
+        return ImageFont.load_default()
+    except Exception:
+        return None
+
+
+def generate_non_vertical_banner(
+    title: str,
+    niche: str,
+    category_pill: Optional[str],
+    key_callout: Optional[str],
+    output_png_path: str
+):
+    """
+    Renders an on-screen transparent PNG overlay (1080x1920) used ONLY when a B-roll clip is non-vertical (landscape/square).
+    Fills the top blurred gap (y=70–330) with:
+    - High-contrast category pill badge (e.g. 'DIY TECH', 'HAIR & SKIN', 'TAX SAVER')
+    - 4-6 word headline title in bold uppercase
+    - Accent bar
+    And fills the bottom blurred gap (y=1380–1440) with:
+    - Sleek key info callout pill (e.g. 'SAVE ₹24,000 IN 2026', '3-MIN CHIN TUCK DAILY', 'AUTOMATE IN 3 STEPS')
+    """
+    palette = NICHE_PALETTES.get(niche, NICHE_PALETTES["indian_finance"])
+    img = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    # Top Banner Container: y=70 to y=330
+    banner_x0, banner_y0 = 60, 70
+    banner_x1, banner_y1 = 1020, 330
+    draw.rounded_rectangle(
+        [(banner_x0, banner_y0), (banner_x1, banner_y1)],
+        radius=24,
+        fill=(15, 23, 42, 230),
+        outline=palette["primary"],
+        width=3
+    )
+
+    pill_text = (category_pill or palette.get("badge_text", "QUICK GUIDE")).upper()
+    font_pill = _get_font(24, bold=True)
+    font_title = _get_font(42, bold=True)
+    font_callout = _get_font(28, bold=True)
+
+    # Category Pill
+    pill_w = max(220, len(pill_text) * 16 + 36)
+    draw.rounded_rectangle(
+        [(banner_x0 + 30, banner_y0 + 24), (banner_x0 + 30 + pill_w, banner_y0 + 68)],
+        radius=12,
+        fill=palette["badge_bg"]
+    )
+    draw.text((banner_x0 + 48, banner_y0 + 32), pill_text, fill=(255, 255, 255, 255), font=font_pill)
+
+    # Accent bar
+    draw.line(
+        [(banner_x0 + 30 + pill_w + 20, banner_y0 + 46), (banner_x1 - 30, banner_y0 + 46)],
+        fill=palette["primary"],
+        width=3
+    )
+
+    # Headline text wrapped
+    clean_title = title.upper()
+    words = clean_title.split()
+    lines = []
+    curr = []
+    for w in words:
+        curr.append(w)
+        if len(" ".join(curr)) > 26:
+            lines.append(" ".join(curr[:-1]))
+            curr = [w]
+    if curr:
+        lines.append(" ".join(curr))
+
+    title_y = banner_y0 + 86
+    for line in lines[:2]:
+        draw.text((banner_x0 + 30, title_y), line, fill=(255, 255, 255, 255), font=font_title)
+        title_y += 52
+
+    # Bottom Key Info Callout: y=1380 to y=1440 (placed above kinetic subtitles at y=1500)
+    if key_callout:
+        callout_text = f"⚡ {key_callout.upper()}"
+        callout_w = min(920, len(callout_text) * 18 + 48)
+        cx0 = int((1080 - callout_w) / 2)
+        cy0 = 1380
+        cx1 = cx0 + callout_w
+        cy1 = cy0 + 58
+        draw.rounded_rectangle(
+            [(cx0, cy0), (cx1, cy1)],
+            radius=16,
+            fill=(15, 23, 42, 230),
+            outline=palette["accent"],
+            width=2
+        )
+        draw.text((cx0 + 24, cy0 + 12), callout_text, fill=palette["accent"], font=font_callout)
+
+    img.save(output_png_path, "PNG")
+
+
+def generate_cover_thumbnail(
+    video_path: str,
+    topic_title: str,
+    niche: str,
+    category_pill: Optional[str],
+    output_cover_path: str
+):
+    """
+    Generates a crisp 1080x1920 Reel/Shorts cover thumbnail with high-contrast typography,
+    accent bar, and category pill over the video frame at 2.5s.
+    """
+    palette = NICHE_PALETTES.get(niche, NICHE_PALETTES["indian_finance"])
+
+    temp_frame_path = f"{output_cover_path}.tmp_frame.jpg"
+    frame_cmd = [
+        "ffmpeg", "-y",
+        "-ss", "00:00:02.500",
+        "-i", video_path,
+        "-vframes", "1",
+        "-q:v", "2",
+        temp_frame_path
+    ]
+    extracted = False
+    try:
+        subprocess.run(frame_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        if os.path.exists(temp_frame_path) and os.path.getsize(temp_frame_path) > 1000:
+            extracted = True
+    except Exception as e:
+        logger.warning(f"Frame extraction failed: {e}")
+
+    if extracted:
+        try:
+            base_img = Image.open(temp_frame_path).convert("RGBA")
+            if base_img.size != (1080, 1920):
+                base_img = base_img.resize((1080, 1920), Image.Resampling.LANCZOS)
+        except Exception:
+            base_img = Image.new("RGBA", (1080, 1920), (15, 23, 42, 255))
+        try:
+            os.remove(temp_frame_path)
+        except Exception:
+            pass
+    else:
+        base_img = Image.new("RGBA", (1080, 1920), (15, 23, 42, 255))
+
+    overlay = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # Dark glass scrim for text legibility in central region (y=500 to y=1200)
+    card_x0, card_y0 = 60, 520
+    card_x1, card_y1 = 1020, 1180
+    draw.rounded_rectangle(
+        [(card_x0, card_y0), (card_x1, card_y1)],
+        radius=28,
+        fill=(10, 15, 30, 225),
+        outline=palette["primary"],
+        width=4
+    )
+
+    pill_text = (category_pill or palette.get("badge_text", "SMART GUIDE")).upper()
+    font_pill = _get_font(26, bold=True)
+    font_title = _get_font(58, bold=True)
+    font_sub = _get_font(30, bold=True)
+
+    pill_w = max(240, len(pill_text) * 18 + 40)
+    draw.rounded_rectangle(
+        [(card_x0 + 40, card_y0 + 40), (card_x0 + 40 + pill_w, card_y0 + 92)],
+        radius=14,
+        fill=palette["badge_bg"]
+    )
+    draw.text((card_x0 + 60, card_y0 + 50), pill_text, fill=(255, 255, 255, 255), font=font_pill)
+
+    # Accent colored indicator bar
+    draw.rectangle(
+        [(card_x0 + 40, card_y0 + 115), (card_x0 + 180, card_y0 + 123)],
+        fill=palette["primary"]
+    )
+
+    # Headline text wrapped in 2-3 lines with high contrast drop shadow
+    words = topic_title.upper().split()
+    lines = []
+    curr = []
+    for w in words:
+        curr.append(w)
+        if len(" ".join(curr)) > 20:
+            lines.append(" ".join(curr[:-1]))
+            curr = [w]
+    if curr:
+        lines.append(" ".join(curr))
+
+    y_text = card_y0 + 150
+    for line in lines[:3]:
+        draw.text((card_x0 + 42, y_text + 2), line, fill=(0, 0, 0, 200), font=font_title)
+        draw.text((card_x0 + 40, y_text), line, fill=(255, 255, 255, 255), font=font_title)
+        y_text += 72
+
+    draw.text((card_x0 + 40, card_y1 - 65), "TAP TO WATCH • SAVE FOR LATER", fill=palette["accent"], font=font_sub)
+
+    final_img = Image.alpha_composite(base_img, overlay).convert("RGB")
+    final_img.save(output_cover_path, "JPEG", quality=95)
+    logger.info(f"Generated custom Reel cover thumbnail: {output_cover_path}")
 
 
 def generate_pillow_visual_card(title: str, body: str, niche: str, output_png_path: str):
@@ -634,14 +890,18 @@ def render_video(
     visual_cards: Optional[List[Dict[str, str]]] = None,
     voice: Optional[str] = None,
     output_dir: Optional[str] = None,
-    pixabay_key: Optional[str] = None
+    pixabay_key: Optional[str] = None,
+    category_pill: Optional[str] = None,
+    key_callout: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Main entry point to render an original, 100% copyright-compliant 9:16 vertical video:
     - 6-8 distinct 4-second B-roll clips normalized without macro-cropping (using blurred background fit when needed)
-    - Paced scene change every 4 seconds
-    - Burned-in word-by-word kinetic subtitles centered at y=1150 with glowing highlights, replacing static cards
+    - Full-screen for vertical clips; top headline banner + category pill ONLY for non-vertical clips
+    - Paced scene change every 3.5 to 4 seconds
+    - Burned-in word-by-word kinetic subtitles in lower safe zone (y=1380-1580) with glowing highlights
     - 432Hz synthesized ambient audio mixed under edge-tts voiceover
+    - Crisp 1080x1920 custom Reel cover thumbnail
     """
     pixabay_key = pixabay_key or os.getenv("PIXABAY_API_KEY", "")
     selected_voice = voice or VOICE_MAP.get(niche, "en-IN-PrabhatNeural")
@@ -652,6 +912,16 @@ def render_video(
     voice_audio_path = os.path.join(out_dir, "voiceover.mp3")
     ass_sub_path = os.path.join(out_dir, "captions.ass")
     ambient_audio_path = os.path.join(out_dir, "ambient_pad.wav")
+    banner_overlay_path = os.path.join(out_dir, "banner_overlay.png")
+
+    # Generate transparent banner overlay for non-vertical clips (headline + category pill + callout)
+    generate_non_vertical_banner(
+        title=topic_title,
+        niche=niche,
+        category_pill=category_pill,
+        key_callout=key_callout,
+        output_png_path=banner_overlay_path
+    )
 
     # 1. Voiceover synthesis via edge-tts & Word-by-Word Kinetic Subtitle generation
     asyncio.run(_generate_edge_tts_audio(full_script, selected_voice, voice_audio_path, ass_sub_path))
@@ -663,9 +933,9 @@ def render_video(
     # 3. Fetch 6-8 distinct 4-second B-roll clips via Pixabay (Videos -> Images zoompan fallback)
     license_records = []
     processed_clips = []
-    clip_slice_duration = 4.0
+    clip_slice_duration = 3.8
 
-    # Ensure 6 to 8 queries for a scene change every 4 seconds
+    # Ensure 6 to 8 queries for a scene change every 3.5 to 4 seconds
     queries_to_use = broll_queries[:8]
     if len(queries_to_use) < 6:
         default_niche_queries = {
@@ -681,7 +951,13 @@ def render_video(
 
     for idx, query in enumerate(queries_to_use):
         clip_path = os.path.join(out_dir, f"broll_{idx}.mp4")
-        meta = download_broll_clip(query, clip_path, pixabay_key, duration_sec=clip_slice_duration)
+        meta = download_broll_clip(
+            query=query,
+            output_clip_path=clip_path,
+            pixabay_key=pixabay_key,
+            duration_sec=clip_slice_duration,
+            banner_overlay_path=banner_overlay_path
+        )
         license_records.append(
             f"[{meta['source']} ID: {meta['id']} | Creator: {meta['creator']} | URL: {meta['url']}]"
         )
@@ -689,7 +965,7 @@ def render_video(
 
     media_license_log = " ; ".join(license_records)
 
-    # 4. Assemble Concat Demuxer (Clip transitions every 4 seconds)
+    # 4. Assemble Concat Demuxer (Clip transitions every 3.8 seconds)
     concat_list_path = os.path.join(out_dir, "concat_list.txt")
     with open(concat_list_path, "w", encoding="utf-8") as f:
         for clip in processed_clips:
@@ -732,16 +1008,26 @@ def render_video(
     if res.returncode != 0:
         raise RuntimeError(f"FFmpeg encoding failed: {res.stderr[-400:]}")
 
-    # Extract Cover Image at 2.5s
-    cover_cmd = [
-        "ffmpeg", "-y",
-        "-ss", "00:00:02.500",
-        "-i", output_video_path,
-        "-vframes", "1",
-        "-q:v", "2",
-        output_cover_path
-    ]
-    subprocess.run(cover_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 6. Generate Custom High-Contrast Reel Cover Thumbnail
+    try:
+        generate_cover_thumbnail(
+            video_path=output_video_path,
+            topic_title=topic_title,
+            niche=niche,
+            category_pill=category_pill,
+            output_cover_path=output_cover_path
+        )
+    except Exception as e:
+        logger.warning(f"Custom cover generation fallback: {e}")
+        cover_cmd = [
+            "ffmpeg", "-y",
+            "-ss", "00:00:02.500",
+            "-i", output_video_path,
+            "-vframes", "1",
+            "-q:v", "2",
+            output_cover_path
+        ]
+        subprocess.run(cover_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     return {
         "job_id": job_id,
