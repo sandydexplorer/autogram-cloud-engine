@@ -148,25 +148,29 @@ def publish_to_youtube_shorts(
     tags: Optional[list] = None
 ) -> str:
     """
-    Uploads vertical video as YouTube Short with 2026 Altered/Synthetic disclosures.
+    Uploads vertical video as YouTube Short with video-matched metadata and 2026 Altered/Synthetic disclosures.
     Returns YouTube Video ID.
     """
     access_token = refresh_youtube_access_token(niche)
 
-    # YouTube 2026 Disclosure Metadata
+    # Format tags line
+    tag_elements = tags or ["Shorts", "India", niche]
+    tags_line = " ".join([f"#{t}" if not t.startswith("#") else t for t in tag_elements])
     full_description = (
         f"{description}\n\n"
+        f"{tags_line}\n\n"
         "─── 2026 TRANSPARENCY & EDUCATIONAL NOTICE ───\n"
         "This content includes educational comparisons and synthetically assisted visuals.\n"
         "#Shorts #India"
     )
 
+    clean_title = title if len(title) <= 52 else title[:50] + "..."
     metadata = {
         "snippet": {
-            "title": f"{title[:90]} #Shorts",
+            "title": f"{clean_title} #Shorts",
             "description": full_description,
             "categoryId": "27",  # Education
-            "tags": tags or ["Shorts", "India", niche]
+            "tags": [t.replace("#", "") for t in tag_elements]
         },
         "status": {
             "privacyStatus": "public",
@@ -248,6 +252,8 @@ def handle_action(action: str, row_id: str):
     niche = row[2]
     topic_title = row[3]
     full_script = row[5]
+    caption_text = row[7] if len(row) > 7 and row[7] else ""
+    hashtags_str = row[8] if len(row) > 8 and row[8] else ""
     public_mp4_url = row[13] if len(row) > 13 else ""
     cloudinary_public_id = row[14] if len(row) > 14 else ""
 
@@ -306,7 +312,10 @@ def handle_action(action: str, row_id: str):
             if not ig_user_id or not ig_token or ig_token == "INITIAL_SETUP_REQUIRED" or "your_" in ig_token:
                 logger.warning("Instagram credentials not configured for this niche; skipping Instagram publish")
             else:
-                ig_caption = f"{topic_title}\n\n{full_script}\n\n#Shorts #ReelsIndia #Creator"
+                if caption_text:
+                    ig_caption = f"{topic_title}\n\n{caption_text}\n\n{hashtags_str}".strip()
+                else:
+                    ig_caption = f"{topic_title}\n\n{full_script}\n\n{hashtags_str or '#Shorts #ReelsIndia #Creator'}".strip()
                 ig_media_id = publish_to_instagram_reels(
                     ig_user_id=ig_user_id,
                     access_token=ig_token,
@@ -314,12 +323,15 @@ def handle_action(action: str, row_id: str):
                     caption=ig_caption
                 )
 
-            # 3. YouTube Shorts Publish
+            # 3. YouTube Shorts Publish (Video-matched title, description & hashtags)
+            tag_list = [t.replace("#", "").strip() for t in hashtags_str.split() if t.strip()]
+            yt_description = f"{caption_text}\n\n{full_script}" if caption_text else full_script
             yt_id = publish_to_youtube_shorts(
                 niche=niche,
                 video_path=tmp_vid_path,
                 title=topic_title,
-                description=full_script
+                description=yt_description,
+                tags=tag_list or ["Shorts", "India", niche]
             )
 
             # 4. Permanent 5 TB Google Drive Archive (OAuth 2.0 User Storage)

@@ -128,15 +128,17 @@ def fetch_india_trends(niche: str) -> str:
 
 
 # ------------------------------------------------------------------------------
-# 2. Gemini Script Generation with 2026 Compliance Safeguards
+# 2. Gemini Script Generation with 2026 Compliance & High-Retention Framework
 # ------------------------------------------------------------------------------
 def generate_script_with_gemini(niche: str, trend_signals: str, past_titles: List[str]) -> Dict[str, Any]:
     """
-    Calls Gemini Flash-Lite (with automatic fallback) enforcing all 2026 safeguards:
-    - Never copy or read headlines aloud; extract 1 underlying topic keyword only.
-    - 100% original educational calculation / breakdown.
-    - No fake doctor / SEBI / CA personas.
-    - Outputs 5-6 generic B-roll queries and 2 Pillow visual cards.
+    Calls Gemini Flash-Lite to craft a concrete, high-retention 30-35s script (no fluff):
+    - 0-3s Pattern-Interrupt Hook with real numbers
+    - 3-18s Exact Mechanism (real tools, exact prompts, exact formulas, or rules)
+    - 18-28s Concrete Example / Before-After Result (real numbers)
+    - 28-33s Save/Comment CTA with specific keyword
+    - 6-8 distinct visual b-roll queries
+    - Video-matched youtube_title, caption (3 bullets + CTA), and specific hashtags
     """
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -155,23 +157,28 @@ MANDATORY 2026 SAFEGUARDS:
 1. Anti-Plagiarism: NEVER copy, paraphrase, or read aloud any headline or post. Use trend signals ONLY to pick 1 underlying topic keyword.
 2. 100% Original Educational Value: Fresh Indian-context hook, 1 concrete original calculation/comparison, 1 actionable takeaway.
 3. No Fake Personas: Do NOT claim to be a doctor, certified nutritionist, CA, or SEBI advisor. Frame as practical concepts, public figures, or daily life.
-4. Output exactly 5-6 distinct, generic visual search queries (broll_queries) matching script beats (NO brand logos, NO celebrities, NO identifiable people).
-5. Output exactly 2 Pillow visual data cards:
-   - Card 1: title (max 4 words uppercase), body (max 12 words highlighting calculation/stat)
-   - Card 2: title (max 4 words uppercase), body (max 12 words highlighting action step)
-6. Spoken script MUST be 65 to 85 words (30-45 seconds at natural pace).
+
+MANDATORY 4-PART SCRIPT STRUCTURE (Total: 65 to 80 words, 30-35 seconds spoken at natural pace):
+- 0–3s Pattern-Interrupt Hook: Specific bold claim with real numbers (e.g. "93% of Indian investors lose ₹14,000 every year to this one expense ratio trap.", or "Stop manually writing meeting minutes—this 2-minute n8n webhook extracts action items instantly.").
+- 3–18s Exact Mechanism: Name real tools, exact prompts, exact formulas, or exact Section numbers (e.g. Section 80CCD(1B), Claude 3.5 Sonnet Artifacts, Ollama + DeepSeek R1, 100-Age equity rule). NEVER use vague fluff like "use an automation tool" or "invest smartly".
+- 18–28s Concrete Example / Before-After Result: Real input -> output numbers (e.g. "₹10,000 monthly SIP: At 1% expense ratio you get ₹98 Lakhs, at 0.1% you get ₹1.18 Crore—a ₹20 Lakh difference.", or "Input 45-minute Hindi audio -> Output structured Notion table in 12 seconds.").
+- 28–33s Save/Comment CTA: Prompt viewers with a specific keyword to comment or save the post (e.g. "Save this reel before your next SIP debit", or "Comment 'PROMPT' and I'll send the exact template to your DMs").
+
+VISUAL & METADATA REQUIREMENTS:
+1. Output exactly 6-8 distinct, specific visual search queries (broll_queries) matching script beats (NO brand logos, NO celebrities, NO identifiable people; prefer vertical-friendly actions).
+2. Output a curiosity-driven youtube_title under 60 characters.
+3. Output a high-converting caption with 3 bullet takeaways + Save/Comment CTA.
+4. Output 5-7 specific hashtags matching the exact tools/topics.
 
 Return valid JSON strictly matching schema:
 {{
-  "topic_title": "Concise 4-7 word title",
-  "script_hook": "First 3-second hook question or statement",
-  "full_script": "65-85 word spoken script text",
-  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5"],
-  "visual_cards": [
-    {{"title": "CALCULATION", "body": "50k SIP at 12% gives 1.7 Cr in 15 yrs"}},
-    {{"title": "ACTION STEP", "body": "Prioritize low-cost index funds first"}}
-  ],
-  "hashtags": ["#Shorts", "#ReelsIndia", "#IndianFinance"]
+  "youtube_title": "Curiosity-driven hook title under 60 chars",
+  "topic_title": "Short 4-6 word title",
+  "script_hook": "First 3-second hook with real numbers",
+  "full_script": "65-80 word spoken script following the 4-part structure",
+  "caption": "• Key takeaway 1\n• Exact mechanism 2\n• Concrete outcome 3\n\nSave this reel & comment KEYWORD to get the blueprint!",
+  "hashtags": ["#IndianFinance", "#MutualFunds", "#SIPInvesting", "#TaxSaving2026", "#WealthBuilding"],
+  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5", "query 6", "query 7", "query 8"]
 }}
 """
 
@@ -224,7 +231,9 @@ def send_telegram_approval(
     script: str,
     duration: float,
     license_log: str,
-    cloudinary_url: str
+    cloudinary_url: str,
+    caption_text: str = "",
+    hashtags_str: str = ""
 ) -> Optional[int]:
     """
     Sends the rendered video directly to Telegram with an inline approval keyboard.
@@ -239,10 +248,12 @@ def send_telegram_approval(
     caption = (
         f"🎬 *NEW SHORT/REEL READY FOR APPROVAL*\n\n"
         f"📌 *Niche:* `{niche}`\n"
-        f"🏷️ *Title:* *{title}*\n"
+        f"🏷️ *YouTube Title:* *{title}*\n"
         f"⏱️ *Duration:* {duration}s\n\n"
         f"🗣️ *Hook:* \"{hook}\"\n\n"
         f"📜 *Full Script:*\n{script}\n\n"
+        f"📝 *Caption:*\n{caption_text}\n\n"
+        f"🏷️ *Tags:* `{hashtags_str}`\n\n"
         f"⚖️ *License Provenance:*\n`{license_log[:140]}...`\n\n"
         f"🌐 *Cloudinary Preview:* [Direct MP4 Link]({cloudinary_url})"
     )
@@ -308,23 +319,31 @@ def main():
     trend_signals = fetch_india_trends(niche)
     logger.info(f"Aggregated Trend Signals: {trend_signals[:160]}...")
 
-    # 3. Gemini Flash-Lite Script Generation
+    # 3. Gemini Flash-Lite Script Generation (4-Part No-Fluff Structure)
     script_data = generate_script_with_gemini(niche, trend_signals, past_titles)
-    topic_title = script_data.get("topic_title", "Smart Indian Guide 2026")
+    youtube_title = script_data.get("youtube_title") or script_data.get("topic_title", "Smart Indian Guide 2026")
+    if len(youtube_title) > 58:
+        youtube_title = youtube_title[:55] + "..."
     script_hook = script_data.get("script_hook", "")
     full_script = script_data.get("full_script", "")
-    broll_queries = script_data.get("broll_queries", ["indian professional smiling portrait", "calculator money numbers"])
+    caption_text = script_data.get("caption", "")
+    raw_tags = script_data.get("hashtags", ["#Shorts", "#ReelsIndia"])
+    hashtags_str = " ".join([t if t.startswith("#") else f"#{t}" for t in raw_tags])
+    broll_queries = script_data.get("broll_queries", [
+        "indian professional smiling portrait", "calculator money numbers office",
+        "stock market chart trading", "indian business laptop",
+        "smartphone app mobile banking", "rupee money counting"
+    ])
     visual_cards = script_data.get("visual_cards", [{"title": "KEY POINT", "body": "Practical daily takeaway"}])
-    hashtags = " ".join(script_data.get("hashtags", ["#Shorts", "#ReelsIndia"]))
 
     job_id = f"{niche}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
-    logger.info(f"Generated Script: [{topic_title}] | Job ID: {job_id}")
+    logger.info(f"Generated Script: [{youtube_title}] | Job ID: {job_id}")
 
-    # 4. Render Video using Standalone Renderer
+    # 4. Render Video using Standalone Renderer (Kinetic Subtitles, Blurred Fit, 4s Scene Transitions)
     render_result = render_video(
         job_id=job_id,
         niche=niche,
-        topic_title=topic_title,
+        topic_title=youtube_title,
         full_script=full_script,
         broll_queries=broll_queries,
         visual_cards=visual_cards,
@@ -344,39 +363,41 @@ def main():
         video_path=video_path,
         job_id=job_id,
         niche=niche,
-        title=topic_title,
+        title=youtube_title,
         hook=script_hook,
         script=full_script,
         duration=duration,
         license_log=media_license_log,
-        cloudinary_url=public_mp4_url
+        cloudinary_url=public_mp4_url,
+        caption_text=caption_text,
+        hashtags_str=hashtags_str
     )
 
-    # 7. Append Row to Master Google Sheet
+    # 7. Append Row to Master Google Sheet (Stores YouTube Title, Caption & Hashtags)
     ist_tz = timezone(timedelta(hours=5, minutes=30))
     now_ist = datetime.now(ist_tz).strftime("%Y-%m-%d %H:%M:%S IST")
 
     row_data = [
-        job_id,                                # Post_ID
-        now_ist,                               # Timestamp_IST
-        niche,                                 # Niche
-        topic_title,                           # Topic_Title
-        script_hook,                           # Script_Hook
-        full_script,                           # Full_Script
-        ", ".join(broll_queries),              # Broll_Queries
-        visual_cards[0].get("title", "") if len(visual_cards) > 0 else "",
-        visual_cards[0].get("body", "") if len(visual_cards) > 0 else "",
-        visual_cards[1].get("title", "") if len(visual_cards) > 1 else "",
-        visual_cards[1].get("body", "") if len(visual_cards) > 1 else "",
-        "PENDING_APPROVAL",                    # Status
-        str(tg_msg_id or ""),                  # Telegram_Message_ID
-        public_mp4_url,                        # Public_MP4_URL (Cloudinary direct HTTPS)
-        cloudinary_public_id,                  # Cloudinary_Public_ID
-        media_license_log,                     # Media_License_Log
-        "",                                    # Drive_Archive_ID (filled on approve)
-        "",                                    # YouTube_Video_ID (filled on approve)
-        "",                                    # Instagram_Media_ID (filled on approve)
-        ""                                     # Error_Log
+        job_id,                                # 0: Post_ID
+        now_ist,                               # 1: Timestamp_IST
+        niche,                                 # 2: Niche
+        youtube_title,                         # 3: Topic_Title (Curiosity-driven, under 60 chars)
+        script_hook,                           # 4: Script_Hook
+        full_script,                           # 5: Full_Script
+        ", ".join(broll_queries),              # 6: Broll_Queries
+        caption_text,                          # 7: Visual_Card_1_Title -> Stored as Caption
+        hashtags_str,                          # 8: Visual_Card_1_Body -> Stored as Hashtags
+        youtube_title,                         # 9: Visual_Card_2_Title
+        caption_text[:100],                    # 10: Visual_Card_2_Body
+        "PENDING_APPROVAL",                    # 11: Status
+        str(tg_msg_id or ""),                  # 12: Telegram_Message_ID
+        public_mp4_url,                        # 13: Public_MP4_URL (Cloudinary direct HTTPS)
+        cloudinary_public_id,                  # 14: Cloudinary_Public_ID
+        media_license_log,                     # 15: Media_License_Log
+        "",                                    # 16: Drive_Archive_ID (filled on approve)
+        "",                                    # 17: YouTube_Video_ID (filled on approve)
+        "",                                    # 18: Instagram_Media_ID (filled on approve)
+        ""                                     # 19: Error_Log
     ]
 
     append_content_schedule_row(row_data)

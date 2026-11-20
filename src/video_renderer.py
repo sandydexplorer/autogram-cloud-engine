@@ -63,23 +63,131 @@ NICHE_PALETTES = {
 }
 
 
-async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str, output_sub_path: str):
-    """Synthesizes Indian English speech using edge-tts and extracts word timestamps."""
+async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str, output_ass_path: str):
+    """
+    Synthesizes Indian English speech using edge-tts and extracts exact word boundary timings
+    to build punchy, kinetic 2-3 word uppercase ASS captions centered at y=1150 with glowing yellow highlights.
+    """
     import edge_tts
 
     communicate = edge_tts.Communicate(text, voice, rate="+2%", pitch="+0Hz")
-    sub_maker = edge_tts.SubMaker()
+    word_boundaries = []
 
     with open(output_audio_path, "wb") as audio_file:
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio_file.write(chunk["data"])
             elif chunk["type"] == "WordBoundary":
-                sub_maker.feed(chunk)
+                # offset and duration are in 100ns units (ticks). 10,000,000 ticks = 1 second.
+                offset_sec = chunk["offset"] / 10_000_000.0
+                duration_sec = chunk["duration"] / 10_000_000.0
+                word_text = chunk["text"].strip()
+                if word_text:
+                    word_boundaries.append((offset_sec, offset_sec + duration_sec, word_text))
 
-    raw_srt = sub_maker.get_srt()
-    with open(output_sub_path, "w", encoding="utf-8") as f:
-        f.write(raw_srt)
+    _build_kinetic_ass_subtitles(word_boundaries, text, output_ass_path)
+
+
+def _is_highlight_word(word: str) -> bool:
+    """Detects numbers, currencies, percentages, and high-impact action keywords to highlight in yellow."""
+    clean = word.strip(".,!?:;\"'()[]{}")
+    if any(ch.isdigit() for ch in clean):
+        return True
+    if any(sym in clean for sym in ("₹", "$", "%", "X", "Cr", "Lakh", "Lakhs", "Crore", "Crores", "K", "k")):
+        return True
+    keywords = {
+        "STOP", "NEVER", "ONLY", "TRAP", "SECRET", "PROMPT", "FREE", "RULE",
+        "SAVE", "EXACT", "ZERO", "INSTANT", "HACK", "TRICK", "NOW", "BEST",
+        "AI", "TOOL", "TOOLS", "N8N", "OLLAMA", "CLAUDE", "DEEPSEEK"
+    }
+    return clean.upper() in keywords
+
+
+def _build_kinetic_ass_subtitles(word_boundaries: List[Tuple[float, float, str]], full_script: str, ass_path: str):
+    """
+    Constructs a professional ASS subtitle script with word-by-word / 2-3 word kinetic styling:
+    - Safe zone: centered at x=540, y=1150 (above UI bars, below center)
+    - Font: 74pt Bold, White with 8px solid black outline
+    - Highlights key numbers/terms in electric yellow (&H0000FFFF&)
+    """
+    ass_header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: AutoGramCaptions,DejaVu Sans,74,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,0,5,40,40,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    events = []
+
+    def format_ass_time(sec: float) -> str:
+        h = int(sec // 3600)
+        m = int((sec % 3600) // 60)
+        s = int(sec % 60)
+        cs = int(round((sec - int(sec)) * 100))
+        if cs >= 100:
+            cs = 99
+        return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+    if word_boundaries:
+        # Group into punchy 2-3 word kinetic phrases
+        idx = 0
+        total_words = len(word_boundaries)
+        while idx < total_words:
+            # 2 to 3 words per group
+            group_size = 3 if (idx + 3 <= total_words and (total_words - idx) != 4) else 2
+            group = word_boundaries[idx:idx + group_size]
+            idx += group_size
+
+            start_t = group[0][0]
+            end_t = group[-1][1]
+            if end_t <= start_t:
+                end_t = start_t + 0.6
+
+            formatted_words = []
+            for _, _, w in group:
+                upper_w = w.upper()
+                if _is_highlight_word(w):
+                    formatted_words.append(f"{{\\c&H0000FFFF&}}{upper_w}{{\\c&H00FFFFFF&}}")
+                else:
+                    formatted_words.append(upper_w)
+
+            line_text = " ".join(formatted_words)
+            start_str = format_ass_time(start_t)
+            end_str = format_ass_time(end_t)
+            events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1150)}}{line_text}")
+    else:
+        # Fallback if edge-tts word boundary events were not emitted
+        words = full_script.split()
+        total_w = len(words)
+        if total_w > 0:
+            avg_duration = 32.0 / total_w
+            idx = 0
+            while idx < total_w:
+                group = words[idx:idx + 3]
+                start_t = idx * avg_duration
+                end_t = min(32.0, (idx + len(group)) * avg_duration)
+                idx += len(group)
+
+                formatted = []
+                for w in group:
+                    if _is_highlight_word(w):
+                        formatted.append(f"{{\\c&H0000FFFF&}}{w.upper()}{{\\c&H00FFFFFF&}}")
+                    else:
+                        formatted.append(w.upper())
+
+                line_text = " ".join(formatted)
+                start_str = format_ass_time(start_t)
+                end_str = format_ass_time(end_t)
+                events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1150)}}{line_text}")
+
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(ass_header + "\n".join(events) + "\n")
 
 
 def get_media_duration(file_path: str) -> float:
@@ -146,28 +254,116 @@ def synthesize_copyright_free_ambient(duration_sec: float, output_wav_path: str)
 
 
 # ------------------------------------------------------------------------------
-# Pixabay Stock Media Engine (Primary Video + Auto Fallback to Image Zoompan)
+# Pixabay Stock Media Engine (Vertical-First + Blurred Background Normalization)
 # ------------------------------------------------------------------------------
+def get_video_dimensions(file_path: str) -> Tuple[int, int]:
+    """Uses ffprobe to extract video width and height."""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height",
+        "-of", "csv=s=x:p=0",
+        file_path
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        w, h = res.stdout.strip().split("x")
+        return int(w), int(h)
+    except Exception:
+        return 1920, 1080
+
+
+def normalize_clip_to_vertical(raw_clip_path: str, output_clip_path: str, duration_sec: float = 4.0):
+    """
+    Normalizes any video clip to 1080x1920 30fps:
+    - If clip is vertical (aspect ratio <= 9:16 + 0.05): center-scales cleanly to 1080x1920.
+    - If clip is wider than 9:16: does NOT center-crop into macro details. Instead, scales
+      the clip to fit 1080px width (scale=1080:-2) centered over a blurred, darkened
+      1080x1920 copy of itself (boxblur=20:5) to maintain full context and scene depth.
+    """
+    w, h = get_video_dimensions(raw_clip_path)
+    aspect = w / max(1, h)
+    target_aspect = 1080.0 / 1920.0  # 0.5625
+
+    if aspect <= (target_aspect + 0.05):
+        # Clip is already vertical
+        filter_complex = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30"
+        filter_args = ["-vf", filter_complex]
+    else:
+        # Clip is wider than 9:16 (landscape 16:9, square 1:1, etc.)
+        # Background: blurred & darkened 1080x1920. Foreground: scaled to fit 1080 width, centered.
+        filter_complex = (
+            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+            "boxblur=20:5,eq=brightness=-0.15[bg];"
+            "[0:v]scale=1080:-2[fg];"
+            "[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30[v]"
+        )
+        filter_args = ["-filter_complex", filter_complex, "-map", "[v]"]
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", raw_clip_path,
+        "-an",
+        *filter_args,
+        "-t", f"{duration_sec:.2f}",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-pix_fmt", "yuv420p",
+        output_clip_path
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
 def _fetch_pixabay_video(query: str, api_key: str) -> Optional[Dict[str, Any]]:
     """
-    Primary: Queries Pixabay Videos API for high-resolution vertical / portrait streams.
-    Returns metadata dict if at least 2 hits exist, otherwise None to trigger image fallback.
+    Primary: Queries Pixabay Videos API with orientation='vertical' (min_width=1080) first.
+    Falls back to general video clips only if fewer than 3 vertical clips are returned.
     """
     if not api_key:
         return None
 
-    url = f"https://pixabay.com/api/videos/?key={api_key}&q={requests.utils.quote(query)}&video_type=film&per_page=5"
+    # Step 1: Vertical-first query with min_width=1080
+    vert_url = (
+        f"https://pixabay.com/api/videos/?key={api_key}"
+        f"&q={requests.utils.quote(query)}"
+        f"&video_type=film&orientation=vertical&min_width=1080&per_page=10"
+    )
     try:
-        resp = requests.get(url, timeout=12)
+        resp = requests.get(vert_url, timeout=12)
         if resp.status_code == 200:
-            data = resp.json()
-            hits = data.get("hits", [])
-            # Must return at least 2 hits to qualify as a strong video match
-            if len(hits) >= 2:
-                # Prioritize vertical or highest quality stream
+            hits = resp.json().get("hits", [])
+            if len(hits) >= 3:
+                logger.info(f"Found {len(hits)} vertical video hits for '{query}'.")
                 for hit in hits:
                     videos = hit.get("videos", {})
-                    # Prefer large or medium
+                    chosen = videos.get("large") or videos.get("medium") or videos.get("small")
+                    if chosen and chosen.get("url"):
+                        return {
+                            "type": "video",
+                            "source": "Pixabay Video (Vertical)",
+                            "id": str(hit.get("id")),
+                            "creator": hit.get("user", "Pixabay Creator"),
+                            "url": hit.get("pageURL", f"https://pixabay.com/videos/id-{hit.get('id')}"),
+                            "download_url": chosen.get("url")
+                        }
+            else:
+                logger.info(f"Only {len(hits)} vertical hits for '{query}'. Falling back to general video search.")
+    except Exception as e:
+        logger.warning(f"Pixabay Vertical Videos API warning for '{query}': {e}")
+
+    # Step 2: Fall back to general video search
+    gen_url = (
+        f"https://pixabay.com/api/videos/?key={api_key}"
+        f"&q={requests.utils.quote(query)}"
+        f"&video_type=film&per_page=10"
+    )
+    try:
+        resp = requests.get(gen_url, timeout=12)
+        if resp.status_code == 200:
+            hits = resp.json().get("hits", [])
+            if len(hits) >= 2:
+                for hit in hits:
+                    videos = hit.get("videos", {})
                     chosen = videos.get("large") or videos.get("medium") or videos.get("small")
                     if chosen and chosen.get("url"):
                         return {
@@ -179,22 +375,22 @@ def _fetch_pixabay_video(query: str, api_key: str) -> Optional[Dict[str, Any]]:
                             "download_url": chosen.get("url")
                         }
             else:
-                logger.info(f"Pixabay returned only {len(hits)} video hit(s) for '{query}'. Triggering Image fallback.")
+                logger.info(f"Pixabay returned only {len(hits)} general video hit(s) for '{query}'. Triggering Image fallback.")
     except Exception as e:
-        logger.warning(f"Pixabay Videos API warning for '{query}': {e}")
+        logger.warning(f"Pixabay General Videos API warning for '{query}': {e}")
 
     return None
 
 
 def _fetch_pixabay_image(query: str, api_key: str) -> Optional[Dict[str, Any]]:
     """
-    Fallback: Queries Pixabay Images API for vertical high-res photography
-    to animate into smooth 4-second video via FFmpeg zoompan.
+    Fallback: Queries Pixabay Images API with orientation=vertical
+    for high-res photography to animate into smooth 4-second video via FFmpeg zoompan.
     """
     if not api_key:
         return None
 
-    url = f"https://pixabay.com/api/?key={api_key}&q={requests.utils.quote(query)}&orientation=vertical&image_type=photo&per_page=3"
+    url = f"https://pixabay.com/api/?key={api_key}&q={requests.utils.quote(query)}&orientation=vertical&image_type=photo&per_page=5"
     try:
         resp = requests.get(url, timeout=12)
         if resp.status_code == 200:
@@ -220,11 +416,11 @@ def _fetch_pixabay_image(query: str, api_key: str) -> Optional[Dict[str, Any]]:
 def download_broll_clip(query: str, output_clip_path: str, pixabay_key: str, duration_sec: float = 4.0) -> Dict[str, Any]:
     """
     Fetches B-roll clip using Pixabay as the primary engine:
-    1. Tries Pixabay Videos API (requires >= 2 hits).
-    2. If fewer than 2 hits, falls back to Pixabay Images API and animates into a smooth
-       4-second 1080x1920 clip using FFmpeg zoompan (Ken Burns effect).
-    3. Mutes all audio (-an) and logs provenance ID, creator, and URL.
-    4. Fallback: procedural synthetic background if API is offline.
+    1. Tries Pixabay Videos API (orientation=vertical first, general fallback).
+    2. If fewer hits, falls back to Pixabay Images API (orientation=vertical) with Ken Burns zoompan.
+    3. Normalizes to 1080x1920: wider clips fit 1080px over a blurred, darkened background (boxblur=20:5).
+    4. Mutes all audio (-an) and logs provenance ID, creator, and URL.
+    5. Fallback: procedural synthetic background if API is offline.
     """
     meta = _fetch_pixabay_video(query, pixabay_key)
     if not meta:
@@ -241,8 +437,8 @@ def download_broll_clip(query: str, output_clip_path: str, pixabay_key: str, dur
                         f.write(chunk)
 
                 if meta["type"] == "image":
-                    # Animate photo into smooth 4-second 1080x1920 clip using FFmpeg zoompan (Ken Burns effect)
                     logger.info(f"Applying Ken Burns zoompan animation to Pixabay photo (ID: {meta['id']})...")
+                    anim_tmp_path = f"{output_clip_path}_anim.tmp.mp4"
                     anim_cmd = [
                         "ffmpeg", "-y", "-loop", "1",
                         "-i", raw_download_path,
@@ -252,24 +448,15 @@ def download_broll_clip(query: str, output_clip_path: str, pixabay_key: str, dur
                         "-preset", "ultrafast",
                         "-pix_fmt", "yuv420p",
                         "-an",
-                        output_clip_path
+                        anim_tmp_path
                     ]
                     subprocess.run(anim_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                    normalize_clip_to_vertical(anim_tmp_path, output_clip_path, duration_sec)
+                    if os.path.exists(anim_tmp_path):
+                        os.remove(anim_tmp_path)
                 else:
-                    # Video: Strip audio (-an), crop/scale cleanly to 1080x1920 30fps
-                    logger.info(f"Normalizing Pixabay video stream (ID: {meta['id']})...")
-                    norm_cmd = [
-                        "ffmpeg", "-y",
-                        "-i", raw_download_path,
-                        "-an",
-                        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30",
-                        "-t", f"{duration_sec:.2f}",
-                        "-c:v", "libx264",
-                        "-preset", "ultrafast",
-                        "-pix_fmt", "yuv420p",
-                        output_clip_path
-                    ]
-                    subprocess.run(norm_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                    logger.info(f"Normalizing Pixabay video stream (ID: {meta['id']}) to vertical...")
+                    normalize_clip_to_vertical(raw_download_path, output_clip_path, duration_sec)
 
                 if os.path.exists(raw_download_path):
                     os.remove(raw_download_path)
@@ -450,16 +637,11 @@ def render_video(
     pixabay_key: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Main entry point to render an original, 100% copyright-compliant 9:16 vertical video
-    using Pixabay as the primary stock media engine (with automatic Image zoompan fallback).
-    Returns:
-      {
-        "job_id": str,
-        "video_path": str,
-        "cover_path": str,
-        "duration": float,
-        "media_license_log": str
-      }
+    Main entry point to render an original, 100% copyright-compliant 9:16 vertical video:
+    - 6-8 distinct 4-second B-roll clips normalized without macro-cropping (using blurred background fit when needed)
+    - Paced scene change every 4 seconds
+    - Burned-in word-by-word kinetic subtitles centered at y=1150 with glowing highlights, replacing static cards
+    - 432Hz synthesized ambient audio mixed under edge-tts voiceover
     """
     pixabay_key = pixabay_key or os.getenv("PIXABAY_API_KEY", "")
     selected_voice = voice or VOICE_MAP.get(niche, "en-IN-PrabhatNeural")
@@ -468,28 +650,37 @@ def render_video(
     os.makedirs(out_dir, exist_ok=True)
 
     voice_audio_path = os.path.join(out_dir, "voiceover.mp3")
-    raw_srt_path = os.path.join(out_dir, "captions.srt")
     ass_sub_path = os.path.join(out_dir, "captions.ass")
     ambient_audio_path = os.path.join(out_dir, "ambient_pad.wav")
 
-    # 1. Voiceover synthesis via edge-tts
-    asyncio.run(_generate_edge_tts_audio(full_script, selected_voice, voice_audio_path, raw_srt_path))
+    # 1. Voiceover synthesis via edge-tts & Word-by-Word Kinetic Subtitle generation
+    asyncio.run(_generate_edge_tts_audio(full_script, selected_voice, voice_audio_path, ass_sub_path))
     total_duration = get_media_duration(voice_audio_path)
 
-    # 2. Dynamic 3-4 word ASS subtitles
-    convert_srt_to_dynamic_ass(raw_srt_path, ass_sub_path)
-
-    # 3. Copyright-free ambient audio synthesis
+    # 2. Copyright-free ambient audio synthesis
     synthesize_copyright_free_ambient(total_duration + 1.0, ambient_audio_path)
 
-    # 4. Fetch 5-6 B-roll clips via Pixabay (Videos -> Images zoompan fallback) with provenance logging
+    # 3. Fetch 6-8 distinct 4-second B-roll clips via Pixabay (Videos -> Images zoompan fallback)
     license_records = []
     processed_clips = []
-    clip_slice_duration = max(3.5, total_duration / max(1, len(broll_queries)))
+    clip_slice_duration = 4.0
 
-    for idx, query in enumerate(broll_queries):
+    # Ensure 6 to 8 queries for a scene change every 4 seconds
+    queries_to_use = broll_queries[:8]
+    if len(queries_to_use) < 6:
+        default_niche_queries = {
+            "indian_finance": ["indian stock market chart", "rupee money counting", "calculator calculation office", "mumbai financial district", "indian business professional laptop", "smartphone investing app"],
+            "ai_workflows": ["coding on computer screen", "artificial intelligence technology", "automation robot arm", "software engineer typing", "digital cloud server", "cyber tech abstract"],
+            "desi_fitness": ["indian gym workout dumbbell", "paneer high protein food", "running fitness outdoor", "measuring weight scale", "healthy kitchen meal prep", "athletic training sprint"]
+        }
+        for q in default_niche_queries.get(niche, []):
+            if q not in queries_to_use:
+                queries_to_use.append(q)
+            if len(queries_to_use) >= 6:
+                break
+
+    for idx, query in enumerate(queries_to_use):
         clip_path = os.path.join(out_dir, f"broll_{idx}.mp4")
-
         meta = download_broll_clip(query, clip_path, pixabay_key, duration_sec=clip_slice_duration)
         license_records.append(
             f"[{meta['source']} ID: {meta['id']} | Creator: {meta['creator']} | URL: {meta['url']}]"
@@ -498,74 +689,31 @@ def render_video(
 
     media_license_log = " ; ".join(license_records)
 
-    # 5. Programmatically render Pillow visual data cards
-    card1_path, card2_path = None, None
-    if visual_cards and len(visual_cards) > 0:
-        c1 = visual_cards[0]
-        card1_path = os.path.join(out_dir, "card_1.png")
-        generate_pillow_visual_card(c1.get("title", "KEY INTEL"), c1.get("body", ""), niche, card1_path)
-
-        if len(visual_cards) > 1:
-            c2 = visual_cards[1]
-            card2_path = os.path.join(out_dir, "card_2.png")
-            generate_pillow_visual_card(c2.get("title", "ACTION STEP"), c2.get("body", ""), niche, card2_path)
-
-    # 6. Assemble Concat Demuxer
+    # 4. Assemble Concat Demuxer (Clip transitions every 4 seconds)
     concat_list_path = os.path.join(out_dir, "concat_list.txt")
     with open(concat_list_path, "w", encoding="utf-8") as f:
         for clip in processed_clips:
             f.write(f"file '{os.path.abspath(clip)}'\n")
             f.write(f"duration {clip_slice_duration:.2f}\n")
 
-    # 7. Final FFmpeg Composition
+    # 5. Final FFmpeg Composition (Kinetic Subtitles Burned In, No Static Cards)
     output_video_path = os.path.join(out_dir, f"{job_id}.mp4")
     output_cover_path = os.path.join(out_dir, f"{job_id}_cover.jpg")
 
-    inputs = ["-f", "concat", "-safe", "0", "-i", concat_list_path]
-    current_input_idx = 1
-
-    card1_idx = None
-    if card1_path and os.path.exists(card1_path):
-        inputs.extend(["-loop", "1", "-i", card1_path])
-        card1_idx = current_input_idx
-        current_input_idx += 1
-
-    card2_idx = None
-    if card2_path and os.path.exists(card2_path):
-        inputs.extend(["-loop", "1", "-i", card2_path])
-        card2_idx = current_input_idx
-        current_input_idx += 1
-
-    voice_idx = current_input_idx
-    inputs.extend(["-i", voice_audio_path])
-    current_input_idx += 1
-
-    ambient_idx = current_input_idx
-    inputs.extend(["-i", ambient_audio_path])
-    current_input_idx += 1
-
-    vf_chain = ["[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30[base]"]
-    last_v = "base"
-
-    if card1_idx is not None:
-        vf_chain.append(f"[{last_v}][{card1_idx}:v]overlay=0:0:enable='between(t,4,10)':format=auto[v_card1]")
-        last_v = "v_card1"
-
-    if card2_idx is not None:
-        vf_chain.append(f"[{last_v}][{card2_idx}:v]overlay=0:0:enable='between(t,16,22)':format=auto[v_card2]")
-        last_v = "v_card2"
+    inputs = [
+        "-f", "concat", "-safe", "0", "-i", concat_list_path,
+        "-i", voice_audio_path,
+        "-i", ambient_audio_path
+    ]
 
     escaped_ass = ass_sub_path.replace("\\", "/").replace(":", "\\:")
-    vf_chain.append(f"[{last_v}]ass='{escaped_ass}'[v_out]")
-
-    af_chain = f"[{voice_idx}:a]volume=1.0[a_voice];[{ambient_idx}:a]volume=0.05[a_amb];[a_voice][a_amb]amix=inputs=2:duration=first:dropout_transition=2[a_out]"
-
-    filter_complex = ";".join(vf_chain) + ";" + af_chain
+    vf_chain = f"[0:v]ass='{escaped_ass}'[v_out]"
+    af_chain = "[1:a]volume=1.0[a_voice];[2:a]volume=0.05[a_amb];[a_voice][a_amb]amix=inputs=2:duration=first:dropout_transition=2[a_out]"
 
     ffmpeg_cmd = [
         "ffmpeg", "-y",
         *inputs,
-        "-filter_complex", filter_complex,
+        "-filter_complex", f"{vf_chain};{af_chain}",
         "-map", "[v_out]",
         "-map", "[a_out]",
         "-c:v", "libx264",
