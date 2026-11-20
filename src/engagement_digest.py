@@ -34,6 +34,25 @@ NICHE_NAMES = {
     "desi_fitness": "Desi Macros & Fitness (@desimacros)"
 }
 
+# 5 TB Google Drive / Google AI Pro Plan Expiry Timestamp
+DRIVE_EXPIRY_IST = datetime(2027, 7, 29, 12, 36, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+
+
+def get_drive_expiry_alert(now_dt: datetime) -> str:
+    """
+    Computes daily countdown to the 5 TB Google Drive expiry.
+    Returns high-priority alert banner during the final 14 days (0 <= days_left <= 14).
+    """
+    days_left = (DRIVE_EXPIRY_IST.date() - now_dt.date()).days
+    if 0 <= days_left <= 14:
+        return (
+            f"🚨 *GOOGLE DRIVE 5TB EXPIRY ALERT:* Your Google AI Pro plan expires on "
+            f"29 July 2027 at 12:36 PM IST ({days_left} days left). "
+            f"Move/backup all data from your 5 TB Google Drive to your laptop/local storage "
+            f"so you stay under the 15 GB free limit and your pipeline uploads don't pause."
+        )
+    return ""
+
 
 def refresh_youtube_token_for_niche(niche: str) -> Optional[str]:
     """Exchanges YouTube OAuth2 refresh token for a short-lived access token."""
@@ -378,8 +397,12 @@ def main():
 
     logger.info("Starting 10:00 PM IST Daily Engagement & Comment Scan...")
     ist_tz = timezone(timedelta(hours=5, minutes=30))
-    now_ist = datetime.now(ist_tz).strftime("%d %b %Y, %I:%M %p IST")
+    now_dt = datetime.now(ist_tz)
+    now_ist = now_dt.strftime("%d %b %Y, %I:%M %p IST")
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=24)
+
+    # 0. Check 5 TB Google Drive 14-day expiry countdown
+    drive_expiry_alert = get_drive_expiry_alert(now_dt)
 
     # 1. Load recent guides from Master Sheet
     guides = load_sheet_guides()
@@ -400,11 +423,13 @@ def main():
 
     # 3. Handle zero comments case
     if not all_comments:
-        if silent_if_empty:
-            logger.info("No unanswered comments found and silent_if_empty is enabled. Exiting.")
+        if silent_if_empty and not drive_expiry_alert:
+            logger.info("No unanswered comments found, no drive expiry alert active, and silent_if_empty is enabled. Exiting.")
             return
 
+        alert_prefix = f"{drive_expiry_alert}\n\n" if drive_expiry_alert else ""
         msg = (
+            f"{alert_prefix}"
             f"🌙 *10:00 PM IST DAILY ENGAGEMENT CHECK*\n\n"
             f"📅 *Timestamp:* `{now_ist}`\n\n"
             f"✅ *All Caught Up:* No new unanswered comments across YouTube & Instagram in the last 24 hours.\n"
@@ -449,7 +474,9 @@ def main():
         sections.append("\n".join(sec_lines))
 
     digest_body = "\n\n".join(sections)
+    alert_prefix = f"{drive_expiry_alert}\n\n" if drive_expiry_alert else ""
     full_message = (
+        f"{alert_prefix}"
         f"📊 *DAILY 10:00 PM IST ENGAGEMENT & COMMENT DIGEST*\n\n"
         f"📅 *Report Time:* `{now_ist}`\n"
         f"💬 *Unanswered Comments Found:* `{len(all_comments)}`\n\n"

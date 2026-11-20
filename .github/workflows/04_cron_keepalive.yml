@@ -1,0 +1,42 @@
+name: 04 Monthly Cron Keepalive
+
+on:
+  schedule:
+    # 09:00 AM IST on the 1st of every month (03:30 UTC)
+    - cron: '30 3 1 * *'
+  workflow_dispatch:
+
+jobs:
+  cron_keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create Empty Keepalive Commit & Push
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: monthly keepalive to prevent 60-day cron pause"
+          git push
+
+      - name: Send Telegram Confirmation
+        if: success()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TELEGRAM_CHAT_ID}" \
+              -d "text=✅ Monthly Keepalive Commit pushed—your 60-day GitHub Actions cron timer has been reset." \
+              -d "parse_mode=Markdown"
+          else
+            echo "Telegram credentials not configured; skipping notification."
+          fi
