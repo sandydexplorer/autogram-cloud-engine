@@ -14,6 +14,7 @@ import os
 import sys
 import json
 import logging
+import argparse
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Optional
 
@@ -151,14 +152,19 @@ def fetch_youtube_comments(niche: str, cutoff_time: datetime) -> List[Dict[str, 
 def fetch_instagram_comments(niche: str, cutoff_time: datetime) -> List[Dict[str, Any]]:
     """
     Fetches unanswered comments posted in the last 24 hours on Instagram Creator media.
-    Gracefully skips DMs if permissions are not granted.
+    Gracefully skips any unconfigured account or DM checks without failing.
     """
-    creds = get_token_for_niche(niche)
+    try:
+        creds = get_token_for_niche(niche)
+    except Exception as e:
+        logger.warning(f"Could not load Instagram credentials for niche '{niche}': {e}. Skipping account.")
+        return []
+
     ig_user_id = (creds.get("user_id") or "").strip()
     ig_token = (creds.get("access_token") or "").strip()
 
     if not ig_user_id or not ig_token or "your_" in ig_token or ig_token == "INITIAL_SETUP_REQUIRED":
-        logger.info(f"Instagram not configured for {niche}; skipping.")
+        logger.warning(f"Instagram credentials (IG_USER_ID / IG_ACCESS_TOKEN) not configured or empty for niche '{niche}'; gracefully skipping account.")
         return []
 
     unanswered = []
@@ -167,10 +173,15 @@ def fetch_instagram_comments(niche: str, cutoff_time: datetime) -> List[Dict[str
         media_url = f"https://graph.facebook.com/v21.0/{ig_user_id}/media?fields=id,caption,timestamp,comments_count,permalink&limit=10&access_token={ig_token}"
         media_resp = requests.get(media_url, timeout=30)
         if media_resp.status_code != 200:
-            logger.warning(f"Failed fetching IG media for {niche}: {media_resp.text}")
+            logger.warning(f"Failed fetching IG media for {niche} (HTTP {media_resp.status_code}): {media_resp.text}. Gracefully skipping account.")
             return []
 
-        media_items = media_resp.json().get("data", [])
+        media_json = media_resp.json()
+        if "error" in media_json:
+            logger.warning(f"Instagram API error for niche '{niche}': {media_json.get('error', {}).get('message')}. Gracefully skipping account.")
+            return []
+
+        media_items = media_json.get("data", [])
         for m in media_items:
             comments_count = m.get("comments_count", 0)
             if comments_count == 0:
@@ -181,9 +192,15 @@ def fetch_instagram_comments(niche: str, cutoff_time: datetime) -> List[Dict[str
             comm_url = f"https://graph.facebook.com/v21.0/{media_id}/comments?fields=id,text,timestamp,username,replies{{id,text,username}}&access_token={ig_token}"
             c_resp = requests.get(comm_url, timeout=30)
             if c_resp.status_code != 200:
+                logger.warning(f"Failed fetching comments for media {media_id} (HTTP {c_resp.status_code}). Skipping media.")
                 continue
 
-            comments = c_resp.json().get("data", [])
+            comm_json = c_resp.json()
+            if "error" in comm_json:
+                logger.warning(f"Instagram comments API error for media {media_id}: {comm_json.get('error', {}).get('message')}. Skipping media.")
+                continue
+
+            comments = comm_json.get("data", [])
             for c in comments:
                 c_time_str = c.get("timestamp", "")
                 if not c_time_str:
@@ -218,7 +235,7 @@ def fetch_instagram_comments(niche: str, cutoff_time: datetime) -> List[Dict[str
             pass  # Gracefully ignore DM permissions errors as instructed
 
     except Exception as e:
-        logger.warning(f"Error fetching Instagram comments for {niche}: {e}")
+        logger.warning(f"Unexpected error while checking Instagram for niche '{niche}': {e}. Gracefully skipping account.")
 
     return unanswered
 
