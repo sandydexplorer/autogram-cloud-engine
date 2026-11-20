@@ -22,7 +22,7 @@ on:
 jobs:
   publish_handler:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Repository
@@ -33,11 +33,6 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-
-      - name: Install System FFmpeg & Fonts
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation
 
       - name: Install Python Dependencies
         run: |

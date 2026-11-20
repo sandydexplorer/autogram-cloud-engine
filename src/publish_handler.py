@@ -66,29 +66,32 @@ def publish_to_instagram_reels(
         "caption": caption,
         "access_token": access_token
     }
-    resp = requests.post(create_url, data=payload, timeout=30)
+    resp = requests.post(create_url, data=payload, timeout=60)
     if resp.status_code != 200:
         raise RuntimeError(f"Instagram Container creation failed: {resp.text}")
 
     container_id = resp.json().get("id")
     logger.info(f"Reel Container created (ID: {container_id}). Waiting for Meta encoding...")
 
-    # Step 2: Poll Container Status
+    # Step 2: Poll Container Status (capped at 24 iterations / 2 minutes max)
     status_url = f"https://graph.facebook.com/v21.0/{container_id}"
-    status_params = {"fields": "status_code", "access_token": access_token}
+    status_params = {"fields": "status_code,status", "access_token": access_token}
 
-    for attempt in range(15):
+    for attempt in range(24):
         time.sleep(5)
-        st_resp = requests.get(status_url, params=status_params, timeout=15)
+        st_resp = requests.get(status_url, params=status_params, timeout=60)
         if st_resp.status_code == 200:
-            st_code = st_resp.json().get("status_code", "")
-            logger.info(f"Encoding status check #{attempt+1}: {st_code}")
+            st_data = st_resp.json()
+            st_code = st_data.get("status_code", "")
+            logger.info(f"Encoding status check #{attempt+1}/24: {st_code}")
             if st_code == "FINISHED":
                 break
             elif st_code in ("ERROR", "EXPIRED"):
                 raise RuntimeError(f"Instagram media encoding returned {st_code}: {st_resp.text}")
         else:
             logger.warning(f"Status check failed: {st_resp.text}")
+    else:
+        raise TimeoutError(f"Instagram media container {container_id} did not finish encoding within 2 minutes (24 checks).")
 
     # Step 3: Publish Container
     publish_url = f"https://graph.facebook.com/v21.0/{ig_user_id}/media_publish"
@@ -96,7 +99,7 @@ def publish_to_instagram_reels(
         "creation_id": container_id,
         "access_token": access_token
     }
-    pub_resp = requests.post(publish_url, data=pub_payload, timeout=30)
+    pub_resp = requests.post(publish_url, data=pub_payload, timeout=60)
     if pub_resp.status_code != 200:
         raise RuntimeError(f"Instagram Reel publish failed: {pub_resp.text}")
 
@@ -130,7 +133,7 @@ def refresh_youtube_access_token(niche: str) -> str:
         "refresh_token": refresh_token,
         "grant_type": "refresh_token"
     }
-    resp = requests.post(token_url, data=payload, timeout=20)
+    resp = requests.post(token_url, data=payload, timeout=60)
     if resp.status_code != 200:
         raise RuntimeError(f"YouTube token refresh failed: {resp.text}")
 
@@ -178,7 +181,7 @@ def publish_to_youtube_shorts(
         "Content-Type": "application/json; charset=UTF-8",
         "X-Upload-Content-Type": "video/mp4"
     }
-    init_resp = requests.post(init_url, headers=headers, json=metadata, timeout=30)
+    init_resp = requests.post(init_url, headers=headers, json=metadata, timeout=60)
     if init_resp.status_code != 200:
         raise RuntimeError(f"YouTube resumable upload init failed: {init_resp.text}")
 
@@ -218,7 +221,7 @@ def send_telegram_feedback(text: str):
         "disable_web_page_preview": False
     }
     try:
-        requests.post(url, json=payload, timeout=15)
+        requests.post(url, json=payload, timeout=60)
     except Exception as e:
         logger.warning(f"Could not send Telegram feedback: {e}")
 
