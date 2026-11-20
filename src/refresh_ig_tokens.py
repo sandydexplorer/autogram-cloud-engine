@@ -37,10 +37,15 @@ def refresh_meta_token(current_token: str) -> Dict[str, Any]:
     Refreshes a Meta long-lived user token using the fb_exchange_token grant,
     or falls back to the Instagram refresh_access_token endpoint.
     """
+    current_token = (current_token or "").strip()
+    if not current_token or current_token == "INITIAL_SETUP_REQUIRED" or "your_" in current_token:
+        logger.info("Token is blank/unconfigured. Skipping refresh.")
+        return {}
+
     app_id = os.getenv("META_APP_ID")
     app_secret = os.getenv("META_APP_SECRET")
 
-    # Method 1: Meta Graph API Exchange
+    # Method 1: Meta Graph API Exchange (Unified Login / Graph API v21.0)
     if app_id and app_secret:
         url = "https://graph.facebook.com/v21.0/oauth/access_token"
         params = {
@@ -104,15 +109,21 @@ def main():
     for niche_key, display_name in NICHES:
         logger.info(f"Checking credentials for {display_name} ({niche_key})...")
         creds = get_token_for_niche(niche_key)
-        user_id = creds.get("user_id")
-        current_token = creds.get("access_token")
+        user_id = (creds.get("user_id") or "").strip()
+        current_token = (creds.get("access_token") or "").strip()
 
-        if not current_token:
-            logger.warning(f"No current token found for {niche_key}. Skipping.")
+        if not current_token or current_token == "INITIAL_SETUP_REQUIRED" or "your_" in current_token:
+            logger.info(f"Instagram token for {display_name} ({niche_key}) is unconfigured/blank. Skipping.")
+            refreshed_summaries.append(f"• *{display_name}:* ⚪ Skipped (Not Configured)")
             continue
 
         try:
             refreshed = refresh_meta_token(current_token)
+            if not refreshed or "access_token" not in refreshed:
+                logger.info(f"Token refresh skipped for {niche_key}.")
+                refreshed_summaries.append(f"• *{display_name}:* ⚪ Skipped (Not Configured)")
+                continue
+
             new_token = refreshed["access_token"]
             expires_in_sec = refreshed.get("expires_in", 5184000)
             expires_days = int(expires_in_sec // 86400)

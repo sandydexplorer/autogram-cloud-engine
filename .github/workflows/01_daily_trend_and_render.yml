@@ -61,6 +61,9 @@ jobs:
           DRIVE_FOLDER_INDIAN_FINANCE: ${{ secrets.DRIVE_FOLDER_INDIAN_FINANCE }}
           DRIVE_FOLDER_AI_WORKFLOWS: ${{ secrets.DRIVE_FOLDER_AI_WORKFLOWS }}
           DRIVE_FOLDER_DESI_FITNESS: ${{ secrets.DRIVE_FOLDER_DESI_FITNESS }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             SELECTED_NICHE="${{ github.event.inputs.niche }}"

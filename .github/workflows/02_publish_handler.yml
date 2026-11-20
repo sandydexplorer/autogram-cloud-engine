@@ -60,6 +60,7 @@ jobs:
           DRIVE_FOLDER_INDIAN_FINANCE: ${{ secrets.DRIVE_FOLDER_INDIAN_FINANCE }}
           DRIVE_FOLDER_AI_WORKFLOWS: ${{ secrets.DRIVE_FOLDER_AI_WORKFLOWS }}
           DRIVE_FOLDER_DESI_FITNESS: ${{ secrets.DRIVE_FOLDER_DESI_FITNESS }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
           META_APP_ID: ${{ secrets.META_APP_ID }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
           IG_USER_ID_1: ${{ secrets.IG_USER_ID_1 }}

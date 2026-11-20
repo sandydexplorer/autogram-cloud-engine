@@ -63,14 +63,13 @@ Collect these free credentials:
 4. **Telegram Bot:**
    - Message [@BotFather](https://t.me/BotFather) on Telegram to create your bot (`TELEGRAM_BOT_TOKEN`).
    - Message [@userinfobot](https://t.me/userinfobot) to get your numeric ID (`TELEGRAM_CHAT_ID`).
-5. **Google Cloud Service Account (Drive & Sheets):**
-   - Create a free project in [Google Cloud Console](https://console.cloud.google.com/).
-   - Enable **Google Drive API** and **Google Sheets API**.
-   - Create a Service Account, generate a JSON key, and download it as `google_service_account.json`.
-6. **Instagram Creator Accounts (Meta Graph API):**
+6. **Google Workspace & 5 TB Drive Storage:**
+   - **Service Account (for Google Sheets):** Create a Service Account in [Google Cloud Console](https://console.cloud.google.com/), enable Drive & Sheets APIs, download key as `google_service_account.json` (`GOOGLE_SERVICE_ACCOUNT_JSON`). Editing existing sheets consumes 0 bytes of quota.
+   - **Google OAuth 2.0 User Credentials (for 5 TB Drive Video Archiving):** Because Service Accounts have a 0 GB personal Drive quota and throw `storageQuotaExceeded` when uploading large `.mp4` binary files, video archiving uses personal OAuth 2.0 credentials (`YT_CLIENT_ID`, `YT_CLIENT_SECRET`, and `DRIVE_OAUTH_REFRESH_TOKEN` with `https://www.googleapis.com/auth/drive` scope). This uploads directly into your personal 5 TB Drive storage without quota issues.
+7. **Instagram Creator Accounts (Meta Graph API):**
    - Create a Meta Developer App at [developers.facebook.com](https://developers.facebook.com/).
    - Obtain user IDs and long-lived tokens for your 3 profiles (`IG_USER_ID_1..3`, `IG_ACCESS_TOKEN_1..3`, `META_APP_ID`, `META_APP_SECRET`).
-7. **YouTube Data API v3:**
+8. **YouTube Data API v3:**
    - Enable YouTube Data API v3 in Google Cloud Console.
    - Create OAuth 2.0 Web Client credentials (`YT_CLIENT_ID`, `YT_CLIENT_SECRET`) and refresh tokens for the 3 channels (`YT_REFRESH_TOKEN_1..3`).
 
@@ -132,6 +131,7 @@ In GitHub, navigate to **Settings > Secrets and variables > Actions > New reposi
 - `DRIVE_FOLDER_INDIAN_FINANCE`
 - `DRIVE_FOLDER_AI_WORKFLOWS`
 - `DRIVE_FOLDER_DESI_FITNESS`
+- `DRIVE_OAUTH_REFRESH_TOKEN` *(Personal OAuth 2.0 refresh token for 5 TB Drive video uploads)*
 - `META_APP_ID`
 - `META_APP_SECRET`
 - `IG_USER_ID_1`, `IG_ACCESS_TOKEN_1`

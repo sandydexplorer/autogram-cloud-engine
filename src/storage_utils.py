@@ -16,11 +16,13 @@ import os
 import sys
 import json
 import logging
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 import cloudinary
 import cloudinary.uploader
 from google.oauth2 import service_account
+from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 import gspread
@@ -94,8 +96,12 @@ def delete_from_cloudinary(public_id: str) -> bool:
         return False
 
 
+# Backward-compatible alias for Cloudinary upload
+upload_to_cloudinary = upload_temp_to_cloudinary
+
+
 # ------------------------------------------------------------------------------
-# 2. Google Workspace Authentication (Drive & Sheets)
+# 2. Google Workspace Authentication (Drive OAuth 2.0 & Sheets Service Account)
 # ------------------------------------------------------------------------------
 SCOPES = [
     "https://www.googleapis.com/auth/drive",
@@ -103,7 +109,7 @@ SCOPES = [
 ]
 
 def get_google_credentials():
-    """Resolves credentials from GOOGLE_SERVICE_ACCOUNT_JSON env var or local file."""
+    """Resolves credentials from GOOGLE_SERVICE_ACCOUNT_JSON env var or local file for Sheets."""
     json_env = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
     if json_env:
         try:
@@ -124,25 +130,70 @@ def get_google_credentials():
     raise RuntimeError("Google Service Account credentials not found in env or file.")
 
 
+def get_drive_oauth_credentials() -> Credentials:
+    """
+    Builds Google OAuth 2.0 user credentials using personal
+    YT_CLIENT_ID, YT_CLIENT_SECRET, and DRIVE_OAUTH_REFRESH_TOKEN.
+    Refreshes access token via Request() to bypass the service account 0 GB personal Drive quota.
+    """
+    client_id = os.getenv("YT_CLIENT_ID")
+    client_secret = os.getenv("YT_CLIENT_SECRET")
+    refresh_token = os.getenv("DRIVE_OAUTH_REFRESH_TOKEN")
+
+    if not client_id or not client_secret or not refresh_token:
+        raise ValueError(
+            "Drive OAuth credentials missing. Ensure YT_CLIENT_ID, "
+            "YT_CLIENT_SECRET, and DRIVE_OAUTH_REFRESH_TOKEN are set in environment."
+        )
+
+    creds = Credentials(
+        None,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=client_id,
+        client_secret=client_secret,
+        scopes=["https://www.googleapis.com/auth/drive"]
+    )
+    creds.refresh(Request())
+    return creds
+
+
 def get_gspread_client() -> gspread.Client:
-    """Returns an authorized gspread client."""
+    """Returns an authorized gspread client (uses Service Account, consuming 0 bytes Drive quota)."""
     creds = get_google_credentials()
     return gspread.authorize(creds)
 
 
 def get_drive_service():
-    """Returns an authorized Google Drive v3 API service."""
+    """
+    Returns an authorized Google Drive v3 API service.
+    Uses personal Google OAuth 2.0 credentials if DRIVE_OAUTH_REFRESH_TOKEN is present
+    to avoid storageQuotaExceeded (0 GB quota) on Service Accounts.
+    """
+    if os.getenv("DRIVE_OAUTH_REFRESH_TOKEN"):
+        try:
+            creds = get_drive_oauth_credentials()
+            return build("drive", "v3", credentials=creds)
+        except Exception as e:
+            logger.warning(f"Could not authenticate Drive via OAuth: {e}. Falling back to Service Account.")
+
     creds = get_google_credentials()
     return build("drive", "v3", credentials=creds)
 
 
 # ------------------------------------------------------------------------------
-# 3. Permanent Google Drive Archiving
+# 3. Permanent Google Drive Archiving (OAuth 2.0 User Storage)
 # ------------------------------------------------------------------------------
-def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optional[str] = None) -> str:
+def upload_to_google_drive(
+    file_path: str,
+    niche: str,
+    custom_filename: Optional[str] = None
+) -> Tuple[str, str]:
     """
-    Permanently uploads the approved video to AutoGram_Engine/archive/{niche} in your 5 TB Google Drive.
-    Returns the Google Drive File ID.
+    Permanently uploads the approved video directly into the target niche folder
+    (DRIVE_FOLDER_INDIAN_FINANCE, DRIVE_FOLDER_AI_WORKFLOWS, or DRIVE_FOLDER_DESI_FITNESS)
+    in Google Drive using personal OAuth 2.0 credentials to eliminate storageQuotaExceeded errors.
+    Returns a tuple of (file_id, web_view_link).
     """
     drive_service = get_drive_service()
 
@@ -156,7 +207,7 @@ def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optiona
         folder_id = os.getenv("DRIVE_ARCHIVE_FOLDER_ID")
 
     filename = custom_filename or os.path.basename(file_path)
-    logger.info(f"Archiving {filename} to Google Drive folder '{folder_id}'...")
+    logger.info(f"Archiving {filename} to Google Drive folder '{folder_id}' via OAuth 2.0...")
 
     file_metadata = {
         "name": filename,
@@ -167,12 +218,19 @@ def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optiona
     file_obj = drive_service.files().create(
         body=file_metadata,
         media_body=media,
-        fields="id",
+        fields="id, webViewLink",
         supportsAllDrives=True
     ).execute()
 
-    drive_id = file_obj.get("id")
-    logger.info(f"Video archived successfully to Google Drive. File ID: {drive_id}")
+    drive_id = file_obj.get("id", "")
+    web_view_link = file_obj.get("webViewLink", "")
+    logger.info(f"Video archived successfully to Google Drive. File ID: {drive_id}, Link: {web_view_link}")
+    return drive_id, web_view_link
+
+
+def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optional[str] = None) -> str:
+    """Backward-compatible wrapper returning only the Drive File ID."""
+    drive_id, _ = upload_to_google_drive(file_path, niche, custom_filename)
     return drive_id
 
 

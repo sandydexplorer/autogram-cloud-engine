@@ -23,6 +23,7 @@ from storage_utils import (
     find_row_by_post_id,
     update_content_schedule_status,
     delete_from_cloudinary,
+    upload_to_google_drive,
     archive_to_google_drive,
     get_token_for_niche
 )
@@ -48,6 +49,13 @@ def publish_to_instagram_reels(
     3. Publishes container.
     Returns Instagram Media ID.
     """
+    ig_user_id = (ig_user_id or "").strip()
+    access_token = (access_token or "").strip()
+
+    if not ig_user_id or not access_token or access_token == "INITIAL_SETUP_REQUIRED" or "your_" in access_token:
+        logger.warning("Instagram credentials not configured for this niche; skipping Instagram publish")
+        return ""
+
     logger.info(f"Initiating Instagram Reel creation for IG User: {ig_user_id}...")
 
     # Step 1: Create Container
@@ -286,15 +294,22 @@ def handle_action(action: str, row_id: str):
                 raise RuntimeError(f"Could not download video from Cloudinary URL: {public_mp4_url}")
 
         try:
-            # 2. Instagram Reels Publish
+            # 2. Instagram Reels Publish (skip if unconfigured/blank)
             ig_creds = get_token_for_niche(niche)
-            ig_caption = f"{topic_title}\n\n{full_script}\n\n#Shorts #ReelsIndia #Creator"
-            ig_media_id = publish_to_instagram_reels(
-                ig_user_id=ig_creds["user_id"],
-                access_token=ig_creds["access_token"],
-                video_url=public_mp4_url,
-                caption=ig_caption
-            )
+            ig_user_id = (ig_creds.get("user_id") or "").strip()
+            ig_token = (ig_creds.get("access_token") or "").strip()
+
+            ig_media_id = ""
+            if not ig_user_id or not ig_token or ig_token == "INITIAL_SETUP_REQUIRED" or "your_" in ig_token:
+                logger.warning("Instagram credentials not configured for this niche; skipping Instagram publish")
+            else:
+                ig_caption = f"{topic_title}\n\n{full_script}\n\n#Shorts #ReelsIndia #Creator"
+                ig_media_id = publish_to_instagram_reels(
+                    ig_user_id=ig_user_id,
+                    access_token=ig_token,
+                    video_url=public_mp4_url,
+                    caption=ig_caption
+                )
 
             # 3. YouTube Shorts Publish
             yt_id = publish_to_youtube_shorts(
@@ -304,8 +319,8 @@ def handle_action(action: str, row_id: str):
                 description=full_script
             )
 
-            # 4. Permanent 5 TB Google Drive Archive
-            drive_id = archive_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
+            # 4. Permanent 5 TB Google Drive Archive (OAuth 2.0 User Storage)
+            drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
 
             # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
             delete_from_cloudinary(cloudinary_public_id)
@@ -320,13 +335,15 @@ def handle_action(action: str, row_id: str):
             )
 
             # 7. Notify Operator with Live Links
+            drive_link_str = f"[View on Drive]({web_view_link})" if web_view_link else f"`{drive_id}`"
+            ig_status_str = f"`{ig_media_id}`" if ig_media_id else "Skipped (Not Configured)"
             confirmation_msg = (
                 f"🚀 *PUBLISHED LIVE TO ALL PLATFORMS!*\n\n"
                 f"📌 *Niche:* `{niche}`\n"
                 f"🏷️ *Title:* *{topic_title}*\n\n"
                 f"📺 *YouTube Shorts:* https://youtube.com/shorts/{yt_id}\n"
-                f"📸 *Instagram Reel ID:* `{ig_media_id}`\n\n"
-                f"💾 *5 TB Google Drive Archive:* Saved (`{drive_id}`)\n"
+                f"📸 *Instagram Reel ID:* {ig_status_str}\n\n"
+                f"💾 *5 TB Google Drive Archive:* {drive_link_str} (`{drive_id}`)\n"
                 f"🧹 *Cloudinary Buffer:* Purged (0 MB used)"
             )
             send_telegram_feedback(confirmation_msg)
