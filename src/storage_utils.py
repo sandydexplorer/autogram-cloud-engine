@@ -1,0 +1,311 @@
+"""
+src/storage_utils.py
+
+Cloud Storage & Persistence Handlers for AutoGram Cloud Engine:
+1. Cloudinary (Free Tier):
+   - Fast, direct, redirect-free HTTPS video URL generation for Instagram Graph API ingestion.
+   - Immediate post-publish/reject deletion to maintain ~0% Cloudinary storage usage.
+2. Google Drive (5 TB Workspace Archive):
+   - Permanent multi-platform archive to AutoGram_Engine/archive/{niche} via Service Account.
+3. Master Google Sheet Interface (via gspread):
+   - Content_Schedule row lookups, appends, and updates.
+   - Config_Tokens retrieval and automated token persistence.
+"""
+
+import os
+import sys
+import json
+import logging
+from typing import Dict, Any, Optional, List
+
+import cloudinary
+import cloudinary.uploader
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+import gspread
+
+logger = logging.getLogger("autogram.storage")
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+# ------------------------------------------------------------------------------
+# 1. Cloudinary Integration (Temporary Public Buffer for Instagram Reels)
+# ------------------------------------------------------------------------------
+def init_cloudinary():
+    """Initializes Cloudinary configuration from environment."""
+    cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME")
+    api_key = os.getenv("CLOUDINARY_API_KEY")
+    api_secret = os.getenv("CLOUDINARY_API_SECRET")
+
+    if not cloud_name or not api_key or not api_secret:
+        logger.warning("Cloudinary credentials missing in environment variables.")
+
+    cloudinary.config(
+        cloud_name=cloud_name,
+        api_key=api_key,
+        api_secret=api_secret,
+        secure=True
+    )
+
+
+def upload_temp_to_cloudinary(file_path: str, public_id: Optional[str] = None) -> Dict[str, str]:
+    """
+    Uploads a video to Cloudinary to obtain a direct HTTPS .mp4 URL
+    required by the Instagram Graph API.
+    """
+    init_cloudinary()
+    logger.info(f"Uploading temporary video to Cloudinary: {file_path}")
+
+    upload_options = {
+        "resource_type": "video",
+        "folder": "autogram_temp",
+        "overwrite": True
+    }
+    if public_id:
+        upload_options["public_id"] = public_id
+
+    response = cloudinary.uploader.upload(file_path, **upload_options)
+    secure_url = response.get("secure_url", "")
+    returned_public_id = response.get("public_id", "")
+
+    logger.info(f"Cloudinary upload successful. Public ID: {returned_public_id}")
+    return {
+        "public_url": secure_url,
+        "public_id": returned_public_id
+    }
+
+
+def delete_from_cloudinary(public_id: str) -> bool:
+    """
+    Immediately purges the temporary video from Cloudinary once published or rejected,
+    keeping free tier storage usage at virtually 0 MB.
+    """
+    if not public_id:
+        return False
+    try:
+        init_cloudinary()
+        logger.info(f"Purging temporary video from Cloudinary: {public_id}")
+        res = cloudinary.uploader.destroy(public_id, resource_type="video")
+        logger.info(f"Cloudinary purge result: {res}")
+        return res.get("result") == "ok"
+    except Exception as e:
+        logger.warning(f"Failed deleting from Cloudinary ({public_id}): {e}")
+        return False
+
+
+# ------------------------------------------------------------------------------
+# 2. Google Workspace Authentication (Drive & Sheets)
+# ------------------------------------------------------------------------------
+SCOPES = [
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/spreadsheets"
+]
+
+def get_google_credentials():
+    """Resolves credentials from GOOGLE_SERVICE_ACCOUNT_JSON env var or local file."""
+    json_env = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
+    if json_env:
+        try:
+            info = json.loads(json_env)
+            return service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+        except Exception as e:
+            logger.warning(f"Could not parse GOOGLE_SERVICE_ACCOUNT_JSON: {e}")
+
+    candidates = [
+        "google_service_account.json",
+        os.path.join(os.path.dirname(__file__), "..", "google_service_account.json"),
+        os.path.join(os.getcwd(), "google_service_account.json")
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return service_account.Credentials.from_service_account_file(p, scopes=SCOPES)
+
+    raise RuntimeError("Google Service Account credentials not found in env or file.")
+
+
+def get_gspread_client() -> gspread.Client:
+    """Returns an authorized gspread client."""
+    creds = get_google_credentials()
+    return gspread.authorize(creds)
+
+
+def get_drive_service():
+    """Returns an authorized Google Drive v3 API service."""
+    creds = get_google_credentials()
+    return build("drive", "v3", credentials=creds)
+
+
+# ------------------------------------------------------------------------------
+# 3. Permanent Google Drive Archiving
+# ------------------------------------------------------------------------------
+def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optional[str] = None) -> str:
+    """
+    Permanently uploads the approved video to AutoGram_Engine/archive/{niche} in your 5 TB Google Drive.
+    Returns the Google Drive File ID.
+    """
+    drive_service = get_drive_service()
+
+    env_map = {
+        "indian_finance": "DRIVE_FOLDER_INDIAN_FINANCE",
+        "ai_workflows": "DRIVE_FOLDER_AI_WORKFLOWS",
+        "desi_fitness": "DRIVE_FOLDER_DESI_FITNESS"
+    }
+    folder_id = os.getenv(env_map.get(niche, "DRIVE_ARCHIVE_FOLDER_ID"))
+    if not folder_id:
+        folder_id = os.getenv("DRIVE_ARCHIVE_FOLDER_ID")
+
+    filename = custom_filename or os.path.basename(file_path)
+    logger.info(f"Archiving {filename} to Google Drive folder '{folder_id}'...")
+
+    file_metadata = {
+        "name": filename,
+        "parents": [folder_id] if folder_id else []
+    }
+    media = MediaFileUpload(file_path, mimetype="video/mp4", resumable=True)
+
+    file_obj = drive_service.files().create(
+        body=file_metadata,
+        media_body=media,
+        fields="id"
+    ).execute()
+
+    drive_id = file_obj.get("id")
+    logger.info(f"Video archived successfully to Google Drive. File ID: {drive_id}")
+    return drive_id
+
+
+# ------------------------------------------------------------------------------
+# 4. Master Google Sheet Helpers
+# ------------------------------------------------------------------------------
+def get_master_spreadsheet():
+    """Opens the master spreadsheet by GOOGLE_SHEET_ID."""
+    sheet_id = os.getenv("GOOGLE_SHEET_ID")
+    if not sheet_id:
+        raise ValueError("GOOGLE_SHEET_ID is not configured.")
+    gc = get_gspread_client()
+    return gc.open_by_key(sheet_id)
+
+
+def get_last_30_titles(niche: str) -> List[str]:
+    """Reads the last 30 Topic_Title entries for a niche to prevent duplicates."""
+    try:
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Content_Schedule")
+        all_records = ws.get_all_values()
+        if len(all_records) <= 1:
+            return []
+
+        # Row schema: [Post_ID, Timestamp_IST, Niche, Topic_Title, ...]
+        niche_titles = [row[3] for row in all_records[1:] if len(row) > 3 and row[2] == niche]
+        return niche_titles[-30:]
+    except Exception as e:
+        logger.warning(f"Error fetching last 30 titles from sheet: {e}")
+        return []
+
+
+def append_content_schedule_row(row_data: List[Any]):
+    """Appends a row to Content_Schedule tab."""
+    sh = get_master_spreadsheet()
+    ws = sh.worksheet("Content_Schedule")
+    ws.append_row(row_data, value_input_option="USER_ENTERED")
+
+
+def find_row_by_post_id(post_id: str) -> Optional[Dict[str, Any]]:
+    """Locates a row by Post_ID and returns its 1-based index and values."""
+    sh = get_master_spreadsheet()
+    ws = sh.worksheet("Content_Schedule")
+    all_values = ws.get_all_values()
+
+    for idx, row in enumerate(all_values):
+        if row and row[0] == post_id:
+            return {
+                "row_number": idx + 1,
+                "values": row
+            }
+    return None
+
+
+def update_content_schedule_status(
+    row_number: int,
+    status: str,
+    drive_id: str = "",
+    yt_id: str = "",
+    ig_id: str = "",
+    error_log: str = ""
+):
+    """Updates status and IDs on a given row."""
+    sh = get_master_spreadsheet()
+    ws = sh.worksheet("Content_Schedule")
+
+    # Column 12: Status
+    ws.update_cell(row_number, 12, status)
+    if drive_id:
+        ws.update_cell(row_number, 17, drive_id)
+    if yt_id:
+        ws.update_cell(row_number, 18, yt_id)
+    if ig_id:
+        ws.update_cell(row_number, 19, ig_id)
+    if error_log:
+        ws.update_cell(row_number, 20, error_log)
+
+
+def get_token_for_niche(niche: str) -> Dict[str, str]:
+    """
+    Fetches the active Instagram token and user ID for a niche.
+    First checks 'Config_Tokens' tab; falls back to environment secrets if empty.
+    """
+    token = ""
+    user_id = ""
+
+    try:
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Config_Tokens")
+        rows = ws.get_all_values()
+        for r in rows[1:]:
+            if r and r[0] == niche:
+                user_id = r[1] if len(r) > 1 else ""
+                token = r[2] if len(r) > 2 else ""
+                break
+    except Exception as e:
+        logger.warning(f"Could not read Config_Tokens tab: {e}")
+
+    # Fallback to environment secrets
+    env_token_map = {
+        "indian_finance": ("IG_USER_ID_1", "IG_ACCESS_TOKEN_1"),
+        "ai_workflows": ("IG_USER_ID_2", "IG_ACCESS_TOKEN_2"),
+        "desi_fitness": ("IG_USER_ID_3", "IG_ACCESS_TOKEN_3")
+    }
+    if not token or not user_id:
+        uid_key, tok_key = env_token_map.get(niche, ("", ""))
+        user_id = user_id or os.getenv(uid_key, "")
+        token = token or os.getenv(tok_key, "")
+
+    return {
+        "user_id": user_id,
+        "access_token": token
+    }
+
+
+def update_refreshed_token_in_sheet(niche: str, user_id: str, new_token: str, expiry_days: int = 60):
+    """Saves the auto-refreshed token to the Config_Tokens tab."""
+    sh = get_master_spreadsheet()
+    ws = sh.worksheet("Config_Tokens")
+    rows = ws.get_all_values()
+
+    from datetime import datetime, timezone
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    target_row = None
+    for idx, r in enumerate(rows):
+        if r and r[0] == niche:
+            target_row = idx + 1
+            break
+
+    if target_row:
+        # Schema: Niche, IG_User_ID, IG_Access_Token, Last_Refreshed_UTC, Expiry_Days, Status
+        ws.update(f"A{target_row}:F{target_row}", [[niche, user_id, new_token, now_utc, str(expiry_days), "ACTIVE"]])
+    else:
+        ws.append_row([niche, user_id, new_token, now_utc, str(expiry_days), "ACTIVE"])
+
+    logger.info(f"Updated persistent Instagram token in Google Sheet for niche '{niche}'.")

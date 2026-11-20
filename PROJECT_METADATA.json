@@ -1,0 +1,62 @@
+{
+  "project_name": "autogram-cloud-engine",
+  "version": "3.0.0-serverless-zero-card",
+  "updated_at": "2026-11-19T14:17:00+05:30",
+  "architect": "Senior Cloud Automation, Social Growth, Copyright-Compliance & Media Engineering Architect",
+  "architecture_model": "100% Zero-Card Serverless Cloud Stack",
+  "cloud_components": {
+    "compute_runner": "GitHub Actions (Ubuntu 22.04 with FFmpeg & Python 3.11)",
+    "webhook_relay": "Cloudflare Workers Free Tier (Zero-card Telegram Callback Relay)",
+    "temporary_media_buffer": "Cloudinary Free Tier (Temporary direct HTTPS .mp4 buffer with immediate purge)",
+    "permanent_archive": "5 TB Google Drive via Service Account (AutoGram_Engine/archive/)",
+    "database_and_token_store": "Master Google Sheet (Content_Schedule + Config_Tokens tabs)",
+    "ai_engine": "Google AI Studio Gemini 3.5 / 2.5 Flash-Lite Free Tier API",
+    "broll_providers": "Pixabay API Free Tier (Videos primary with Images zoompan fallback)",
+    "voice_synthesis": "Microsoft edge-tts Indian English Neural Voices",
+    "mobile_gate": "Telegram Bot API with inline callback buttons"
+  },
+  "niche_pairs": [
+    {
+      "id": "indian_finance",
+      "display_name": "Indian Personal Finance, Tax Rules & Smart Investing",
+      "voice": "en-IN-PrabhatNeural",
+      "cron_ist": "06:00 AM (00:30 UTC)",
+      "disclaimer_type": "SEBI & Tax Disclaimer",
+      "visual_palette": "Emerald Glass & Gold Accent"
+    },
+    {
+      "id": "ai_workflows",
+      "display_name": "AI Tools, Automation & Career Productivity (@stackpulse.ai)",
+      "voice": "en-IN-NeerjaNeural",
+      "cron_ist": "06:10 AM (00:40 UTC)",
+      "disclaimer_type": "Productivity & Software Terms Disclaimer",
+      "visual_palette": "Cyber Navy & Electric Violet Accent"
+    },
+    {
+      "id": "desi_fitness",
+      "display_name": "High-Protein Indian Nutrition, Meal Prep & Fitness (@desimacros)",
+      "voice": "en-IN-PrabhatNeural",
+      "cron_ist": "06:20 AM (00:50 UTC)",
+      "disclaimer_type": "Non-Clinical Nutritional Education Disclaimer",
+      "visual_palette": "Dark Zinc & Sunset Orange Accent"
+    }
+  ],
+  "file_manifest": [
+    "requirements.txt",
+    "scripts/init_google_workspace.py",
+    "src/video_renderer.py",
+    "src/storage_utils.py",
+    "src/trend_and_render.py",
+    "src/publish_handler.py",
+    "src/refresh_ig_tokens.py",
+    ".github/workflows/01_daily_trend_and_render.yml",
+    ".github/workflows/02_publish_handler.yml",
+    ".github/workflows/03_ig_token_refresher.yml",
+    "cloudflare-worker/worker.js",
+    "cloudflare-worker/set_webhook.py",
+    ".env.example",
+    "IMPLEMENTATION_DOC.md",
+    "PROJECT_METADATA.json",
+    "README.md"
+  ]
+}

@@ -1,0 +1,354 @@
+"""
+src/publish_handler.py
+
+Automated Multi-Platform Publishing CLI Handler for AutoGram Cloud Engine:
+- Invoked via GitHub Actions repository_dispatch when operator taps Telegram button.
+- Actions: approve | regen | reject
+- Simultaneous publishing to Instagram Reels & YouTube Shorts with synthetic disclosures
+- Permanent 5 TB Google Drive archiving
+- Immediate Cloudinary temporary buffer purge (keeps storage near 0 MB)
+- Master Sheet synchronization & Telegram status reporting
+"""
+
+import os
+import sys
+import time
+import argparse
+import logging
+import tempfile
+import requests
+from typing import Dict, Any, Optional
+
+from storage_utils import (
+    find_row_by_post_id,
+    update_content_schedule_status,
+    delete_from_cloudinary,
+    archive_to_google_drive,
+    get_token_for_niche
+)
+
+logger = logging.getLogger("autogram.publisher")
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+
+# ------------------------------------------------------------------------------
+# 1. Instagram Reels Publisher via Meta Graph API v21.0
+# ------------------------------------------------------------------------------
+def publish_to_instagram_reels(
+    ig_user_id: str,
+    access_token: str,
+    video_url: str,
+    caption: str
+) -> str:
+    """
+    Publishes a Reel to Instagram Creator Account via Graph API:
+    1. Creates Reel Container with direct HTTPS .mp4 URL (from Cloudinary).
+    2. Polls container status until FINISHED.
+    3. Publishes container.
+    Returns Instagram Media ID.
+    """
+    logger.info(f"Initiating Instagram Reel creation for IG User: {ig_user_id}...")
+
+    # Step 1: Create Container
+    create_url = f"https://graph.facebook.com/v21.0/{ig_user_id}/media"
+    payload = {
+        "media_type": "REELS",
+        "video_url": video_url,
+        "caption": caption,
+        "access_token": access_token
+    }
+    resp = requests.post(create_url, data=payload, timeout=30)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Instagram Container creation failed: {resp.text}")
+
+    container_id = resp.json().get("id")
+    logger.info(f"Reel Container created (ID: {container_id}). Waiting for Meta encoding...")
+
+    # Step 2: Poll Container Status
+    status_url = f"https://graph.facebook.com/v21.0/{container_id}"
+    status_params = {"fields": "status_code", "access_token": access_token}
+
+    for attempt in range(15):
+        time.sleep(5)
+        st_resp = requests.get(status_url, params=status_params, timeout=15)
+        if st_resp.status_code == 200:
+            st_code = st_resp.json().get("status_code", "")
+            logger.info(f"Encoding status check #{attempt+1}: {st_code}")
+            if st_code == "FINISHED":
+                break
+            elif st_code in ("ERROR", "EXPIRED"):
+                raise RuntimeError(f"Instagram media encoding returned {st_code}: {st_resp.text}")
+        else:
+            logger.warning(f"Status check failed: {st_resp.text}")
+
+    # Step 3: Publish Container
+    publish_url = f"https://graph.facebook.com/v21.0/{ig_user_id}/media_publish"
+    pub_payload = {
+        "creation_id": container_id,
+        "access_token": access_token
+    }
+    pub_resp = requests.post(publish_url, data=pub_payload, timeout=30)
+    if pub_resp.status_code != 200:
+        raise RuntimeError(f"Instagram Reel publish failed: {pub_resp.text}")
+
+    ig_media_id = pub_resp.json().get("id")
+    logger.info(f"[SUCCESS] Reel published live on Instagram! Media ID: {ig_media_id}")
+    return ig_media_id
+
+
+# ------------------------------------------------------------------------------
+# 2. YouTube Shorts Publisher via Data API v3
+# ------------------------------------------------------------------------------
+def refresh_youtube_access_token(niche: str) -> str:
+    """Exchanges YouTube OAuth2 refresh token for a short-lived access token."""
+    client_id = os.getenv("YT_CLIENT_ID")
+    client_secret = os.getenv("YT_CLIENT_SECRET")
+
+    token_map = {
+        "indian_finance": "YT_REFRESH_TOKEN_1",
+        "ai_workflows": "YT_REFRESH_TOKEN_2",
+        "desi_fitness": "YT_REFRESH_TOKEN_3"
+    }
+    refresh_token = os.getenv(token_map.get(niche, "YT_REFRESH_TOKEN_1"))
+
+    if not client_id or not client_secret or not refresh_token:
+        raise ValueError("YouTube OAuth credentials missing in environment.")
+
+    token_url = "https://oauth2.googleapis.com/token"
+    payload = {
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token"
+    }
+    resp = requests.post(token_url, data=payload, timeout=20)
+    if resp.status_code != 200:
+        raise RuntimeError(f"YouTube token refresh failed: {resp.text}")
+
+    return resp.json()["access_token"]
+
+
+def publish_to_youtube_shorts(
+    niche: str,
+    video_path: str,
+    title: str,
+    description: str,
+    tags: Optional[list] = None
+) -> str:
+    """
+    Uploads vertical video as YouTube Short with 2026 Altered/Synthetic disclosures.
+    Returns YouTube Video ID.
+    """
+    access_token = refresh_youtube_access_token(niche)
+
+    # YouTube 2026 Disclosure Metadata
+    full_description = (
+        f"{description}\n\n"
+        "─── 2026 TRANSPARENCY & EDUCATIONAL NOTICE ───\n"
+        "This content includes educational comparisons and synthetically assisted visuals.\n"
+        "#Shorts #India"
+    )
+
+    metadata = {
+        "snippet": {
+            "title": f"{title[:90]} #Shorts",
+            "description": full_description,
+            "categoryId": "27",  # Education
+            "tags": tags or ["Shorts", "India", niche]
+        },
+        "status": {
+            "privacyStatus": "public",
+            "selfDeclaredMadeForKids": False
+        }
+    }
+
+    # Step 1: Initiate Resumable Upload
+    init_url = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": "video/mp4"
+    }
+    init_resp = requests.post(init_url, headers=headers, json=metadata, timeout=30)
+    if init_resp.status_code != 200:
+        raise RuntimeError(f"YouTube resumable upload init failed: {init_resp.text}")
+
+    upload_location = init_resp.headers.get("Location")
+
+    # Step 2: Upload Video File
+    file_size = os.path.getsize(video_path)
+    with open(video_path, "rb") as f:
+        put_headers = {
+            "Content-Type": "video/mp4",
+            "Content-Length": str(file_size)
+        }
+        upload_resp = requests.put(upload_location, headers=put_headers, data=f, timeout=120)
+
+    if upload_resp.status_code not in (200, 201):
+        raise RuntimeError(f"YouTube binary upload failed: {upload_resp.text}")
+
+    yt_id = upload_resp.json().get("id")
+    logger.info(f"[SUCCESS] Video published live to YouTube Shorts! ID: {yt_id}")
+    return yt_id
+
+
+# ------------------------------------------------------------------------------
+# 3. Telegram Feedback
+# ------------------------------------------------------------------------------
+def send_telegram_feedback(text: str):
+    """Sends confirmation text message to operator's Telegram."""
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    if not bot_token or not chat_id:
+        return
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "Markdown",
+        "disable_web_page_preview": False
+    }
+    try:
+        requests.post(url, json=payload, timeout=15)
+    except Exception as e:
+        logger.warning(f"Could not send Telegram feedback: {e}")
+
+
+# ------------------------------------------------------------------------------
+# 4. Main Action Processing
+# ------------------------------------------------------------------------------
+def handle_action(action: str, row_id: str):
+    logger.info(f"Processing action '{action}' for Post_ID: {row_id}...")
+
+    row_info = find_row_by_post_id(row_id)
+    if not row_info:
+        logger.error(f"Post_ID '{row_id}' not found in Google Sheets.")
+        send_telegram_feedback(f"⚠️ Error: Post `{row_id}` not found in Google Sheet.")
+        return
+
+    row_num = row_info["row_number"]
+    row = row_info["values"]
+
+    # Schema mapping:
+    # 0: Post_ID, 1: Timestamp_IST, 2: Niche, 3: Topic_Title, 4: Script_Hook,
+    # 5: Full_Script, 6: Broll_Queries, 7-10: Visual cards, 11: Status,
+    # 12: Telegram_Msg_ID, 13: Public_MP4_URL, 14: Cloudinary_Public_ID, 15: Media_License_Log
+    niche = row[2]
+    topic_title = row[3]
+    full_script = row[5]
+    public_mp4_url = row[13] if len(row) > 13 else ""
+    cloudinary_public_id = row[14] if len(row) > 14 else ""
+
+    # --------------------------------------------------------------------------
+    # ACTION: REJECT
+    # --------------------------------------------------------------------------
+    if action == "reject":
+        delete_from_cloudinary(cloudinary_public_id)
+        update_content_schedule_status(row_num, status="REJECTED")
+        send_telegram_feedback(
+            f"❌ *POST REJECTED & DISCARDED*\n\n"
+            f"📌 *Niche:* `{niche}`\n"
+            f"🏷️ *Title:* {topic_title}\n\n"
+            f"Temporary Cloudinary storage has been purged."
+        )
+        return
+
+    # --------------------------------------------------------------------------
+    # ACTION: REGENERATE
+    # --------------------------------------------------------------------------
+    if action == "regen":
+        delete_from_cloudinary(cloudinary_public_id)
+        update_content_schedule_status(row_num, status="REGENERATING")
+        send_telegram_feedback(
+            f"🔄 *REGENERATING CONCEPT & SCRIPT*\n\n"
+            f"Scouting fresh Indian trend signals for `{niche}` now..."
+        )
+        import subprocess
+        subprocess.run([sys.executable, "src/trend_and_render.py", "--niche", niche], check=True)
+        return
+
+    # --------------------------------------------------------------------------
+    # ACTION: APPROVE & PUBLISH
+    # --------------------------------------------------------------------------
+    if action == "approve":
+        send_telegram_feedback(f"⏳ *Publishing Post:* \"{topic_title}\" to Instagram Reels & YouTube Shorts...")
+
+        # 1. Download video from Cloudinary to temp file for YT & Drive upload
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp_vid:
+            tmp_vid_path = tmp_vid.name
+            logger.info(f"Downloading video from Cloudinary: {public_mp4_url}")
+            r = requests.get(public_mp4_url, stream=True, timeout=60)
+            if r.status_code == 200:
+                for chunk in r.iter_content(chunk_size=65536):
+                    tmp_vid.write(chunk)
+            else:
+                raise RuntimeError(f"Could not download video from Cloudinary URL: {public_mp4_url}")
+
+        try:
+            # 2. Instagram Reels Publish
+            ig_creds = get_token_for_niche(niche)
+            ig_caption = f"{topic_title}\n\n{full_script}\n\n#Shorts #ReelsIndia #Creator"
+            ig_media_id = publish_to_instagram_reels(
+                ig_user_id=ig_creds["user_id"],
+                access_token=ig_creds["access_token"],
+                video_url=public_mp4_url,
+                caption=ig_caption
+            )
+
+            # 3. YouTube Shorts Publish
+            yt_id = publish_to_youtube_shorts(
+                niche=niche,
+                video_path=tmp_vid_path,
+                title=topic_title,
+                description=full_script
+            )
+
+            # 4. Permanent 5 TB Google Drive Archive
+            drive_id = archive_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
+
+            # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
+            delete_from_cloudinary(cloudinary_public_id)
+
+            # 6. Update Master Google Sheet
+            update_content_schedule_status(
+                row_num,
+                status="PUBLISHED",
+                drive_id=drive_id,
+                yt_id=yt_id,
+                ig_id=ig_media_id
+            )
+
+            # 7. Notify Operator with Live Links
+            confirmation_msg = (
+                f"🚀 *PUBLISHED LIVE TO ALL PLATFORMS!*\n\n"
+                f"📌 *Niche:* `{niche}`\n"
+                f"🏷️ *Title:* *{topic_title}*\n\n"
+                f"📺 *YouTube Shorts:* https://youtube.com/shorts/{yt_id}\n"
+                f"📸 *Instagram Reel ID:* `{ig_media_id}`\n\n"
+                f"💾 *5 TB Google Drive Archive:* Saved (`{drive_id}`)\n"
+                f"🧹 *Cloudinary Buffer:* Purged (0 MB used)"
+            )
+            send_telegram_feedback(confirmation_msg)
+
+        except Exception as e:
+            logger.exception(f"Publishing failed: {e}")
+            update_content_schedule_status(row_num, status="PUBLISH_FAILED", error_log=str(e)[:250])
+            send_telegram_feedback(f"⚠️ *Publishing Error:* {e}")
+            raise
+        finally:
+            if os.path.exists(tmp_vid_path):
+                os.remove(tmp_vid_path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AutoGram Multi-Platform Publish Handler")
+    parser.add_argument("--action", choices=["approve", "regen", "reject"], required=True)
+    parser.add_argument("--row_id", required=True, help="Post_ID / Job ID")
+    args = parser.parse_args()
+
+    handle_action(args.action, args.row_id)
+
+
+if __name__ == "__main__":
+    main()
