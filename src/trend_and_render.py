@@ -272,11 +272,14 @@ def build_approval_caption(
     footer = "\n\n" + "\n".join(footer_parts)
 
     # 3. Check if full candidate fits without truncation
+    caption_block = f"📝 *Caption:*\n{caption_text}\n\n" if caption_text else ""
+    tags_block = f"🏷️ *Tags:* `{hashtags_str}`\n\n" if hashtags_str else ""
+
     full_candidate = (
         f"{header}"
         f"📜 *Full Script:*\n{script}\n\n"
-        f"{f'📝 *Caption:*\n{caption_text}\n\n' if caption_text else ''}"
-        f"{f'🏷️ *Tags:* `{hashtags_str}`' if hashtags_str else ''}"
+        f"{caption_block}"
+        f"{tags_block}"
         f"{footer}"
     ).strip()
 
