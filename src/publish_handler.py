@@ -268,9 +268,9 @@ def handle_action(action: str, row_id: str):
     # ACTION: REJECT
     # --------------------------------------------------------------------------
     if action == "reject":
-        delete_from_cloudinary(cloudinary_public_id)
+        delete_from_cloudinary(cloudinary_public_id, resource_type="video")
         if cloudinary_public_id:
-            delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}")
+            delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}", resource_type="image")
         update_content_schedule_status(row_num, status="REJECTED")
         send_telegram_feedback(
             f"❌ *POST REJECTED & DISCARDED*\n\n"
@@ -284,9 +284,9 @@ def handle_action(action: str, row_id: str):
     # ACTION: REGENERATE
     # --------------------------------------------------------------------------
     if action == "regen":
-        delete_from_cloudinary(cloudinary_public_id)
+        delete_from_cloudinary(cloudinary_public_id, resource_type="video")
         if cloudinary_public_id:
-            delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}")
+            delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}", resource_type="image")
         update_content_schedule_status(row_num, status="REGENERATING")
         send_telegram_feedback(
             f"🔄 *REGENERATING CONCEPT & SCRIPT*\n\n"
@@ -350,9 +350,9 @@ def handle_action(action: str, row_id: str):
             drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
 
             # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
-            delete_from_cloudinary(cloudinary_public_id)
+            delete_from_cloudinary(cloudinary_public_id, resource_type="video")
             if cloudinary_public_id:
-                delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}")
+                delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}", resource_type="image")
 
             # 6. Update Master Google Sheet
             update_content_schedule_status(

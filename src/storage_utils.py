@@ -51,16 +51,31 @@ def init_cloudinary():
     )
 
 
-def upload_temp_to_cloudinary(file_path: str, public_id: Optional[str] = None) -> Dict[str, str]:
+def upload_temp_to_cloudinary(
+    file_path: str,
+    public_id: Optional[str] = None,
+    resource_type: Optional[str] = None
+) -> Dict[str, str]:
     """
-    Uploads a video to Cloudinary to obtain a direct HTTPS .mp4 URL
-    required by the Instagram Graph API.
+    Uploads a video or image to Cloudinary to obtain a direct HTTPS URL
+    required by the Instagram Graph API. Automatically detects media type
+    from extension if resource_type is not explicitly specified.
     """
     init_cloudinary()
-    logger.info(f"Uploading temporary video to Cloudinary: {file_path}")
+
+    ext = os.path.splitext(file_path)[1].lower()
+    image_extensions = {".jpg", ".jpeg", ".png", ".webp"}
+    if not resource_type:
+        if ext in image_extensions:
+            resource_type = "image"
+        else:
+            resource_type = "video"
+
+    media_label = "image" if resource_type == "image" else "video"
+    logger.info(f"Uploading temporary {media_label} to Cloudinary: {file_path}")
 
     upload_options = {
-        "resource_type": "video",
+        "resource_type": resource_type,
         "folder": "autogram_temp",
         "overwrite": True
     }
@@ -71,24 +86,31 @@ def upload_temp_to_cloudinary(file_path: str, public_id: Optional[str] = None) -
     secure_url = response.get("secure_url", "")
     returned_public_id = response.get("public_id", "")
 
-    logger.info(f"Cloudinary upload successful. Public ID: {returned_public_id}")
+    logger.info(f"Cloudinary upload successful ({media_label}). Public ID: {returned_public_id}")
     return {
         "public_url": secure_url,
         "public_id": returned_public_id
     }
 
 
-def delete_from_cloudinary(public_id: str) -> bool:
+def delete_from_cloudinary(public_id: str, resource_type: Optional[str] = None) -> bool:
     """
-    Immediately purges the temporary video from Cloudinary once published or rejected,
-    keeping free tier storage usage at virtually 0 MB.
+    Immediately purges the temporary asset (video or image cover) from Cloudinary once
+    published or rejected, keeping free tier storage usage at virtually 0 MB.
     """
     if not public_id:
         return False
     try:
         init_cloudinary()
-        logger.info(f"Purging temporary video from Cloudinary: {public_id}")
-        res = cloudinary.uploader.destroy(public_id, resource_type="video")
+        if not resource_type:
+            if public_id.startswith("cover_") or "cover" in public_id:
+                resource_type = "image"
+            else:
+                resource_type = "video"
+
+        media_label = "image" if resource_type == "image" else "video"
+        logger.info(f"Purging temporary {media_label} from Cloudinary: {public_id}")
+        res = cloudinary.uploader.destroy(public_id, resource_type=resource_type)
         logger.info(f"Cloudinary purge result: {res}")
         return res.get("result") == "ok"
     except Exception as e:

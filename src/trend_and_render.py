@@ -370,11 +370,11 @@ def main():
     media_license_log = render_result["media_license_log"]
 
     # 5. Upload temporary video buffer and custom cover to Cloudinary
-    cld_result = upload_temp_to_cloudinary(video_path, public_id=f"reel_{job_id}")
+    cld_result = upload_temp_to_cloudinary(video_path, public_id=f"reel_{job_id}", resource_type="video")
     public_mp4_url = cld_result["public_url"]
     cloudinary_public_id = cld_result["public_id"]
 
-    cover_cld = upload_temp_to_cloudinary(cover_path, public_id=f"cover_{job_id}")
+    cover_cld = upload_temp_to_cloudinary(cover_path, public_id=f"cover_{job_id}", resource_type="image")
     cover_url = cover_cld["public_url"]
 
     # 6. Send to Telegram Mobile Gate
