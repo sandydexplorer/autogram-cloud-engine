@@ -206,7 +206,7 @@ Return valid JSON strictly matching schema:
 
     generation_config = {
         "responseMimeType": "application/json",
-        "maxOutputTokens": 1000,
+        "maxOutputTokens": 4096,
         "temperature": 0.7
     }
 
@@ -215,6 +215,12 @@ Return valid JSON strictly matching schema:
             prompt=prompt_text,
             api_key=api_key,
             generation_config=generation_config,
+            required_keys=[
+                "youtube_title", "topic_title", "category_pill",
+                "key_callout", "cta_keyword", "guide_reply_text",
+                "script_hook", "full_script", "caption",
+                "hashtags", "broll_queries"
+            ],
             timeout=30
         )
     except Exception as e:
@@ -400,11 +406,15 @@ def send_telegram_approval(
 
     # 2. Resilient Fallback: sendMessage with direct Cloudinary video link + approval keyboard
     logger.info("Sending approval notification via Telegram sendMessage fallback...")
-    fallback_text = (
+    raw_fallback = (
         f"⚠️ *TELEGRAM VIDEO UPLOAD FALLBACK (Approval Gate)*\n\n"
         f"Direct video upload failed or timed out. Please review the render via Cloudinary below:\n\n"
         f"{caption}\n\n"
         f"▶️ *Watch Full Render:* {cloudinary_url}"
+    )
+    fallback_text = (
+        raw_fallback if len(raw_fallback) <= 3900
+        else (raw_fallback[:3850].rstrip() + f"\n\n...(truncated)\n\n▶️ *Watch Full Render:* {cloudinary_url}")
     )
 
     payload = {

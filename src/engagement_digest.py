@@ -117,8 +117,10 @@ def fetch_youtube_comments(niche: str, cutoff_time: datetime) -> List[Dict[str, 
         if not ch_items:
             return []
 
-        channel_id = ch_items[0]["id"]
-        channel_title = ch_items[0]["snippet"].get("title", get_niche_title(niche))
+        channel_id = ch_items[0].get("id")
+        if not channel_id:
+            return []
+        channel_title = ch_items[0].get("snippet", {}).get("title", get_niche_title(niche))
 
         # 2. Get recent comment threads
         ct_url = (
@@ -359,17 +361,19 @@ def draft_gemini_reply(comment_text: str, niche: str) -> str:
 
 
 def send_telegram_digest(text: str):
-    """Sends the formatted digest to Telegram."""
+    """Sends the formatted digest to Telegram with safe length capping and fallback."""
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if not bot_token or not chat_id:
         logger.error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing.")
         return
 
+    safe_text = text if len(text) <= 3900 else (text[:3850].rstrip() + "\n\n... (truncated due to message length)")
+
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     payload = {
         "chat_id": chat_id,
-        "text": text,
+        "text": safe_text,
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
@@ -379,11 +383,16 @@ def send_telegram_digest(text: str):
         if resp.status_code == 200:
             logger.info("10:00 PM IST Engagement Digest delivered to Telegram!")
         else:
-            payload["parse_mode"] = ""
+            payload.pop("parse_mode", None)
             requests.post(url, json=payload, timeout=30)
             logger.info("Delivered plain text digest to Telegram.")
     except Exception as e:
-        logger.error(f"Failed delivering Telegram digest: {e}")
+        logger.warning(f"Failed delivering Telegram digest ({e}). Retrying without Markdown...")
+        try:
+            payload.pop("parse_mode", None)
+            requests.post(url, json=payload, timeout=30)
+        except Exception as retry_err:
+            logger.error(f"Plain text fallback also failed: {retry_err}")
 
 
 def main():

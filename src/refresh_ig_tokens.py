@@ -94,11 +94,22 @@ def send_telegram_alert(text: str):
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if not bot_token or not chat_id:
         return
+
+    safe_text = text if len(text) <= 3900 else (text[:3850].rstrip() + "\n\n... (truncated)")
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    payload = {"chat_id": chat_id, "text": safe_text, "parse_mode": "Markdown"}
     try:
-        requests.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}, timeout=15)
+        resp = requests.post(url, json=payload, timeout=15)
+        if resp.status_code != 200:
+            payload.pop("parse_mode", None)
+            requests.post(url, json=payload, timeout=15)
     except Exception as e:
-        logger.warning(f"Telegram alert error: {e}")
+        logger.warning(f"Telegram alert error ({e}). Retrying without Markdown...")
+        try:
+            payload.pop("parse_mode", None)
+            requests.post(url, json=payload, timeout=15)
+        except Exception:
+            pass
 
 
 def main():

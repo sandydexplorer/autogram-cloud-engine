@@ -76,6 +76,8 @@ def publish_to_instagram_reels(
         raise RuntimeError(f"Instagram Container creation failed: {resp.text}")
 
     container_id = resp.json().get("id")
+    if not container_id:
+        raise RuntimeError(f"Instagram Container ID missing in response: {resp.text}")
     logger.info(f"Reel Container created (ID: {container_id}). Waiting for Meta encoding...")
 
     # Step 2: Poll Container Status (capped at 24 iterations / 2 minutes max)
@@ -109,6 +111,8 @@ def publish_to_instagram_reels(
         raise RuntimeError(f"Instagram Reel publish failed: {pub_resp.text}")
 
     ig_media_id = pub_resp.json().get("id")
+    if not ig_media_id:
+        raise RuntimeError(f"Instagram Reel Media ID missing in publish response: {pub_resp.text}")
     logger.info(f"[SUCCESS] Reel published live on Instagram! Media ID: {ig_media_id}")
     return ig_media_id
 
@@ -142,7 +146,11 @@ def refresh_youtube_access_token(niche: str) -> str:
     if resp.status_code != 200:
         raise RuntimeError(f"YouTube token refresh failed: {resp.text}")
 
-    return resp.json()["access_token"]
+    token_data = resp.json()
+    access_token = token_data.get("access_token")
+    if not access_token:
+        raise RuntimeError(f"access_token missing in YouTube token response: {token_data}")
+    return access_token
 
 
 def publish_to_youtube_shorts(
@@ -195,6 +203,8 @@ def publish_to_youtube_shorts(
         raise RuntimeError(f"YouTube resumable upload init failed: {init_resp.text}")
 
     upload_location = init_resp.headers.get("Location")
+    if not upload_location:
+        raise RuntimeError(f"YouTube resumable upload location header missing: {init_resp.headers}")
 
     # Step 2: Upload Video File
     file_size = os.path.getsize(video_path)
@@ -209,6 +219,8 @@ def publish_to_youtube_shorts(
         raise RuntimeError(f"YouTube binary upload failed: {upload_resp.text}")
 
     yt_id = upload_resp.json().get("id")
+    if not yt_id:
+        raise RuntimeError(f"YouTube upload ID missing in response: {upload_resp.text}")
     logger.info(f"[SUCCESS] Video published live to YouTube Shorts! ID: {yt_id}")
     return yt_id
 
@@ -217,22 +229,32 @@ def publish_to_youtube_shorts(
 # 3. Telegram Feedback
 # ------------------------------------------------------------------------------
 def send_telegram_feedback(text: str):
-    """Sends confirmation text message to operator's Telegram."""
+    """Sends confirmation text message to operator's Telegram with fallback."""
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if not bot_token or not chat_id:
         return
+
+    safe_text = text if len(text) <= 3900 else (text[:3850].rstrip() + "...")
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     payload = {
         "chat_id": chat_id,
-        "text": text,
+        "text": safe_text,
         "parse_mode": "Markdown",
         "disable_web_page_preview": False
     }
     try:
-        requests.post(url, json=payload, timeout=60)
+        resp = requests.post(url, json=payload, timeout=30)
+        if resp.status_code != 200:
+            payload.pop("parse_mode", None)
+            requests.post(url, json=payload, timeout=30)
     except Exception as e:
-        logger.warning(f"Could not send Telegram feedback: {e}")
+        logger.warning(f"Could not send Telegram feedback ({e}). Retrying without Markdown...")
+        try:
+            payload.pop("parse_mode", None)
+            requests.post(url, json=payload, timeout=30)
+        except Exception:
+            pass
 
 
 # ------------------------------------------------------------------------------

@@ -3,10 +3,16 @@ src/gemini_client.py
 
 Robust, Auto-Discovering Gemini API Client with Bulletproof JSON Parsing & Failover.
 - Dynamically queries Gemini Models API for active generateContent-capable Flash models.
-- Prioritizes newest active flash/flash-lite models (e.g. gemini-3.5-flash-lite, gemini-3.8-flash).
+- Strictly filters out specialty models (-tts, -image, embedding, imagen, aqa, learnlm).
+- Prioritizes newest active flash/flash-lite models (e.g. gemini-3.5-flash-lite, gemini-3.8-flash, and future >3.8).
 - Merges dynamically discovered models with an updated static fallback chain.
-- Automatically catches HTTP 404 (model deprecated/not found) and 429 (rate-limited), seamlessly skipping to the next candidate model.
-- Bulletproof JSON extraction & parsing: enforces responseMimeType="application/json", strips markdown fences, sanitizes control characters, and loads with strict=False to tolerate raw newlines in string literals.
+- Sets maxOutputTokens=4096 by default to prevent mid-string truncation (Unterminated string).
+- Validates and parses JSON INSIDE the model retry loop: if a model returns truncated/unparseable JSON
+  or missing required keys, automatically catches the error and retries with the next candidate model.
+- Automatically catches HTTP 404 (model deprecated/not found), 429 (rate-limited), and 5xx errors,
+  seamlessly skipping to the next candidate model.
+- Bulletproof JSON extraction & parsing: enforces responseMimeType="application/json", strips markdown fences,
+  sanitizes control characters, and loads with strict=False to tolerate raw newlines in string literals.
 """
 
 import os
@@ -28,6 +34,8 @@ STATIC_FALLBACK_MODELS: List[str] = [
     "gemini-3.8-flash",
     "gemini-3.5-flash",
 ]
+
+DEFAULT_MAX_OUTPUT_TOKENS: int = 4096
 
 # In-memory cache for discovered models to prevent redundant API queries in a single run
 _DISCOVERED_MODELS_CACHE: Optional[List[str]] = None
@@ -92,15 +100,15 @@ def clean_and_parse_json(raw_text: str) -> Union[Dict[str, Any], List[Any]]:
         try:
             return json.loads(repaired, strict=False)
         except json.JSONDecodeError:
-            logger.error(f"Failed to parse cleaned JSON:\n{cleaned}")
+            logger.debug(f"Failed to parse cleaned JSON snippet:\n{cleaned[:300]}...")
             raise primary_err
 
 
-def discover_models(api_key: Optional[str] = None, force_refresh: bool = False) -> List[str]:
+def discover_flash_models(api_key: Optional[str] = None, force_refresh: bool = False) -> List[str]:
     """
     Dynamically queries the Gemini Models API to discover available generateContent-capable
-    flash models, prioritized by version (preferring latest flash-lite and flash), merged
-    with STATIC_FALLBACK_MODELS.
+    flash models. Filters out specialty/non-text models (-tts, -image, embedding, imagen, aqa, learnlm).
+    Prioritizes models by version (preferring latest flash-lite and flash), merged with STATIC_FALLBACK_MODELS.
 
     Falls back seamlessly to STATIC_FALLBACK_MODELS if discovery fails for any reason.
     """
@@ -135,14 +143,18 @@ def discover_models(api_key: Optional[str] = None, force_refresh: bool = False) 
                 if "flash" not in combined_text:
                     continue
 
-                # Filter out irrelevant specialty models
-                if any(unwanted in combined_text for unwanted in ["embedding", "imagen", "aqa", "learnlm"]):
+                # Strictly filter out non-text generation, TTS, image-generation, and embedding models
+                unwanted_substrings = [
+                    "embedding", "imagen", "aqa", "learnlm",
+                    "-tts", "tts", "-image", "image"
+                ]
+                if any(unwanted in combined_text for unwanted in unwanted_substrings):
                     continue
 
                 if name and name not in discovered_flash:
                     discovered_flash.append(name)
 
-            logger.info(f"Dynamically discovered {len(discovered_flash)} Flash model(s) from Gemini API.")
+            logger.info(f"Dynamically discovered {len(discovered_flash)} valid Flash text model(s) from Gemini API.")
         else:
             logger.warning(
                 f"Gemini models.list returned HTTP {resp.status_code}: {resp.text[:200]}. "
@@ -182,41 +194,162 @@ def discover_models(api_key: Optional[str] = None, force_refresh: bool = False) 
     return list(final_chain)
 
 
-def query_gemini(
-    payload: Dict[str, Any],
+# Backward-compatible alias
+discover_models = discover_flash_models
+
+
+def generate_json(
+    prompt: str,
     api_key: Optional[str] = None,
+    generation_config: Optional[Dict[str, Any]] = None,
+    required_keys: Optional[List[str]] = None,
     timeout: int = 30
-) -> Tuple[Dict[str, Any], str]:
+) -> Union[Dict[str, Any], List[Any]]:
     """
-    Executes a generateContent request against the Gemini API using the dynamic model chain.
-    Automatically handles failover:
-    - Skips HTTP 404 (model deprecated / endpoint missing)
-    - Skips HTTP 429 (rate limited / quota exceeded)
-    - Skips HTTP 5xx (server errors)
-    - Moves seamlessly to the next model in the fallback chain.
+    Executes a structured JSON generation prompt against Gemini with safe failover:
+    - Parses & validates JSON INSIDE the retry loop. If a model returns truncated
+      JSON (JSONDecodeError), empty parts (ValueError), or missing required keys,
+      logs a warning and automatically falls back to the next model.
+    - Sets maxOutputTokens=4096 by default to prevent mid-string cutoffs.
+    - Skips HTTP 404 (deprecated), 429 (rate-limited), and 5xx (server error).
 
     Returns:
-        (response_dict, successful_model_name)
+        Parsed JSON dictionary or list.
     Raises:
-        RuntimeError: if all models in the chain fail.
+        RuntimeError: if all models in the fallback chain fail or return unparseable output.
     """
     key = api_key or os.getenv("GEMINI_API_KEY")
     if not key:
         raise ValueError("GEMINI_API_KEY is not configured.")
 
-    models_to_try = discover_models(api_key=key)
-    logger.info(f"Gemini fallback chain: {models_to_try}")
+    config = dict(generation_config or {})
+    config["responseMimeType"] = "application/json"
+    if "maxOutputTokens" not in config:
+        config["maxOutputTokens"] = DEFAULT_MAX_OUTPUT_TOKENS
+
+    payload: Dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": config
+    }
+
+    models_to_try = discover_flash_models(api_key=key)
+    logger.info(f"Gemini JSON generation fallback chain: {models_to_try}")
 
     for model_name in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
         try:
-            logger.info(f"Querying Gemini model: '{model_name}'...")
+            logger.info(f"Querying Gemini JSON model: '{model_name}'...")
             resp = requests.post(url, json=payload, timeout=timeout)
 
             if resp.status_code == 200:
                 data = resp.json()
-                logger.info(f"Gemini query succeeded using model: '{model_name}'.")
-                return data, model_name
+                try:
+                    candidates = data.get("candidates", [])
+                    if not candidates:
+                        raise ValueError("No candidates returned in Gemini response.")
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    raw_text = "".join(p.get("text", "") for p in parts if "text" in p)
+                    if not raw_text.strip():
+                        raise ValueError("Candidate part text is empty.")
+
+                    # Parse JSON inside the model loop
+                    parsed = clean_and_parse_json(raw_text)
+
+                    # Validate required keys if requested
+                    if required_keys and isinstance(parsed, dict):
+                        missing = [k for k in required_keys if k not in parsed]
+                        if missing:
+                            raise ValueError(f"Missing required JSON keys: {missing}")
+
+                    logger.info(f"Gemini JSON generation & parsing succeeded using model '{model_name}'.")
+                    return parsed
+                except (json.JSONDecodeError, ValueError, KeyError, IndexError) as parse_err:
+                    logger.warning(
+                        f"Model '{model_name}' returned truncated or unparseable JSON ({parse_err}). "
+                        f"Retrying with next model in fallback chain..."
+                    )
+                    continue
+
+            elif resp.status_code == 404:
+                logger.warning(f"Model '{model_name}' returned HTTP 404 (Not Found / Deprecated). Skipping to next model...")
+                continue
+            elif resp.status_code == 429:
+                logger.warning(f"Model '{model_name}' returned HTTP 429 (Rate Limited / Quota). Skipping to next model...")
+                time.sleep(1)
+                continue
+            elif resp.status_code in (500, 502, 503, 504):
+                logger.warning(f"Model '{model_name}' returned HTTP {resp.status_code} (Server Error). Skipping to next model...")
+                time.sleep(1)
+                continue
+            else:
+                logger.warning(
+                    f"Model '{model_name}' returned HTTP {resp.status_code}: {resp.text[:200]}. Skipping to next model..."
+                )
+                continue
+
+        except requests.exceptions.RequestException as req_err:
+            logger.warning(f"Network error querying '{model_name}': {req_err}. Skipping to next model...")
+            continue
+        except Exception as e:
+            logger.warning(f"Unexpected error querying '{model_name}': {e}. Skipping to next model...")
+            continue
+
+    raise RuntimeError(
+        f"All Gemini model endpoints failed, timed out, or returned invalid JSON. Attempted: {models_to_try}"
+    )
+
+
+def generate_text(
+    prompt: str,
+    api_key: Optional[str] = None,
+    generation_config: Optional[Dict[str, Any]] = None,
+    timeout: int = 30
+) -> str:
+    """
+    Executes a text generation prompt against Gemini using the dynamic model chain.
+    Validates output inside the model retry loop and enforces maxOutputTokens=4096 by default.
+    """
+    key = api_key or os.getenv("GEMINI_API_KEY")
+    if not key:
+        raise ValueError("GEMINI_API_KEY is not configured.")
+
+    config = dict(generation_config or {})
+    if "maxOutputTokens" not in config:
+        config["maxOutputTokens"] = DEFAULT_MAX_OUTPUT_TOKENS
+
+    payload: Dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": config
+    }
+
+    models_to_try = discover_flash_models(api_key=key)
+    logger.info(f"Gemini text generation fallback chain: {models_to_try}")
+
+    for model_name in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+        try:
+            logger.info(f"Querying Gemini text model: '{model_name}'...")
+            resp = requests.post(url, json=payload, timeout=timeout)
+
+            if resp.status_code == 200:
+                data = resp.json()
+                try:
+                    candidates = data.get("candidates", [])
+                    if not candidates:
+                        raise ValueError("No candidates returned in Gemini response.")
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    text_parts = [p.get("text", "") for p in parts if "text" in p]
+                    full_text = "".join(text_parts).strip()
+                    if not full_text:
+                        raise ValueError("Candidate text is empty.")
+                    logger.info(f"Gemini text query succeeded using model: '{model_name}'.")
+                    return full_text
+                except (KeyError, IndexError, ValueError) as err:
+                    logger.warning(
+                        f"Model '{model_name}' returned empty or invalid response ({err}). "
+                        f"Skipping to next model..."
+                    )
+                    continue
             elif resp.status_code == 404:
                 logger.warning(f"Model '{model_name}' returned HTTP 404 (Not Found / Deprecated). Skipping to next model...")
                 continue
@@ -243,58 +376,30 @@ def query_gemini(
     raise RuntimeError(f"All Gemini model endpoints failed or were rate limited. Attempted: {models_to_try}")
 
 
-def generate_text(
-    prompt: str,
+def query_gemini(
+    payload: Dict[str, Any],
     api_key: Optional[str] = None,
-    generation_config: Optional[Dict[str, Any]] = None,
     timeout: int = 30
-) -> str:
+) -> Tuple[Dict[str, Any], str]:
     """
-    Executes a text generation prompt against Gemini using the dynamic model chain.
-    Returns stripped generated text string.
+    Low-level executor against the Gemini API using dynamic fallback chain.
+    Maintained for backward compatibility.
     """
-    payload: Dict[str, Any] = {
-        "contents": [{"parts": [{"text": prompt}]}]
-    }
-    if generation_config:
-        payload["generationConfig"] = generation_config
+    key = api_key or os.getenv("GEMINI_API_KEY")
+    if not key:
+        raise ValueError("GEMINI_API_KEY is not configured.")
 
-    data, _ = query_gemini(payload=payload, api_key=api_key, timeout=timeout)
-    try:
-        parts = data["candidates"][0]["content"]["parts"]
-        text_parts = [p.get("text", "") for p in parts if "text" in p]
-        return "".join(text_parts).strip()
-    except (KeyError, IndexError) as err:
-        logger.error(f"Failed to extract candidate text from Gemini response: {data}")
-        raise RuntimeError(f"Invalid response format from Gemini: {err}") from err
+    models_to_try = discover_flash_models(api_key=key)
 
+    for model_name in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+        try:
+            resp = requests.post(url, json=payload, timeout=timeout)
+            if resp.status_code == 200:
+                return resp.json(), model_name
+            elif resp.status_code in (404, 429, 500, 502, 503, 504):
+                continue
+        except Exception:
+            continue
 
-def generate_json(
-    prompt: str,
-    api_key: Optional[str] = None,
-    generation_config: Optional[Dict[str, Any]] = None,
-    timeout: int = 30
-) -> Union[Dict[str, Any], List[Any]]:
-    """
-    Executes a structured JSON generation prompt against Gemini.
-    Enforces responseMimeType="application/json" and uses bulletproof parsing
-    (fences stripped, control characters sanitized, strict=False).
-    """
-    config = dict(generation_config or {})
-    # Enforce JSON mime type in generation config
-    config["responseMimeType"] = "application/json"
-
-    payload: Dict[str, Any] = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": config
-    }
-
-    data, _ = query_gemini(payload=payload, api_key=api_key, timeout=timeout)
-    try:
-        parts = data["candidates"][0]["content"]["parts"]
-        raw_text = "".join(p.get("text", "") for p in parts if "text" in p)
-    except (KeyError, IndexError) as err:
-        logger.error(f"Failed to extract candidate text from Gemini response: {data}")
-        raise RuntimeError(f"Invalid response format from Gemini: {err}") from err
-
-    return clean_and_parse_json(raw_text)
+    raise RuntimeError(f"All Gemini model endpoints failed. Attempted: {models_to_try}")
