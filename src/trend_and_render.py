@@ -28,6 +28,10 @@ from storage_utils import (
     get_master_spreadsheet
 )
 from video_renderer import render_video
+try:
+    from gemini_client import generate_json, clean_and_parse_json, discover_models
+except ImportError:
+    from src.gemini_client import generate_json, clean_and_parse_json, discover_models
 
 logger = logging.getLogger("autogram.scout_and_render")
 if not logger.handlers:
@@ -191,7 +195,7 @@ Return valid JSON strictly matching schema:
   "category_pill": "DIY TECH",
   "key_callout": "AUTOMATE IN 3 STEPS",
   "cta_keyword": "GUIDE",
-  "guide_reply_text": "Here is the exact setup blueprint:\n1. Open n8n cloud or run docker n8n locally\n2. Add Webhook trigger + Gemini 2.5 Flash API node\n3. Paste prompt: 'Extract key action items as markdown table'\n4. Connect to Notion/Google Sheets output node!",
+  "guide_reply_text": "Here is the exact setup blueprint:\n1. Open n8n cloud or run docker n8n locally\n2. Add Webhook trigger + Gemini Flash API node\n3. Paste prompt: 'Extract key action items as markdown table'\n4. Connect to Notion/Google Sheets output node!",
   "script_hook": "First 3-second hook with real numbers",
   "full_script": "75 to 115 word spoken script following the 4-part structure",
   "caption": "• Key takeaway 1\n• Exact mechanism 2\n• Concrete outcome 3\n\nComment GUIDE below and I'll send the complete step-by-step blueprint straight to your comments/DMs!",
@@ -200,41 +204,22 @@ Return valid JSON strictly matching schema:
 }}
 """
 
-    models_to_try = [
-        "gemini-3.5-flash-lite",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-1.5-flash"
-    ]
-
-    payload = {
-        "contents": [{"parts": [{"text": prompt_text}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "maxOutputTokens": 1000,
-            "temperature": 0.7
-        }
+    generation_config = {
+        "responseMimeType": "application/json",
+        "maxOutputTokens": 1000,
+        "temperature": 0.7
     }
 
-    for model_name in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            logger.info(f"Querying Gemini model: {model_name}...")
-            resp = requests.post(url, json=payload, timeout=30)
-            if resp.status_code == 200:
-                data = resp.json()
-                raw_json = data["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(raw_json)
-            elif resp.status_code in (429, 503):
-                logger.warning(f"Model {model_name} returned HTTP {resp.status_code}, falling back...")
-                time.sleep(2)
-                continue
-            else:
-                logger.warning(f"Model {model_name} error: {resp.text}")
-        except Exception as e:
-            logger.warning(f"Error querying {model_name}: {e}")
-
-    raise RuntimeError("All Gemini model endpoints failed or rate limited.")
+    try:
+        return generate_json(
+            prompt=prompt_text,
+            api_key=api_key,
+            generation_config=generation_config,
+            timeout=30
+        )
+    except Exception as e:
+        logger.error(f"Gemini script generation failed across all discovered and fallback models: {e}")
+        raise
 
 
 # ------------------------------------------------------------------------------

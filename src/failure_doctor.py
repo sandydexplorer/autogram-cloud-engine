@@ -16,6 +16,10 @@ import logging
 from typing import List, Dict, Any, Optional
 
 import requests
+try:
+    from gemini_client import generate_text
+except ImportError:
+    from src.gemini_client import generate_text
 
 logger = logging.getLogger("autogram.failure_doctor")
 if not logger.handlers:
@@ -129,33 +133,15 @@ Format your output strictly using Telegram Markdown with these exact section hea
 (2-4 numbered actionable bullet points detailing the exact fix, command, or secret to update)
 """
 
-    models_to_try = [
-        "gemini-2.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-1.5-flash"
-    ]
-
-    payload = {
-        "contents": [{"parts": [{"text": prompt_text}]}],
-        "generationConfig": {
+    return generate_text(
+        prompt=prompt_text,
+        api_key=api_key,
+        generation_config={
             "temperature": 0.2,
             "maxOutputTokens": 600
-        }
-    }
-
-    for model_name in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            resp = requests.post(url, json=payload, timeout=20)
-            if resp.status_code == 200:
-                data = resp.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            elif resp.status_code in (429, 503):
-                continue
-        except Exception:
-            continue
-
-    raise RuntimeError("All Gemini endpoints failed or timed out during diagnosis.")
+        },
+        timeout=20
+    )
 
 
 def send_telegram_alert(text: str):

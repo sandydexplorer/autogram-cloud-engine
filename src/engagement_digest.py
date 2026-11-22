@@ -21,6 +21,10 @@ from typing import List, Dict, Any, Optional
 import requests
 
 from storage_utils import get_master_spreadsheet, get_token_for_niche
+try:
+    from gemini_client import generate_text
+except ImportError:
+    from src.gemini_client import generate_text
 
 logger = logging.getLogger("autogram.engagement_digest")
 if not logger.handlers:
@@ -341,23 +345,17 @@ def draft_gemini_reply(comment_text: str, niche: str) -> str:
         f"Draft a warm, helpful, natural 1-2 sentence response. Keep it friendly, humble, and concise. No generic corporate speak."
     )
 
-    models_to_try = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-1.5-flash"]
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 100}
-    }
-
-    for model_name in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            resp = requests.post(url, json=payload, timeout=15)
-            if resp.status_code == 200:
-                data = resp.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"].strip().replace('"', '')
-        except Exception:
-            continue
-
-    return "Thank you for watching! Stay tuned for more practical breakdowns."
+    try:
+        reply = generate_text(
+            prompt=prompt,
+            api_key=api_key,
+            generation_config={"temperature": 0.7, "maxOutputTokens": 100},
+            timeout=15
+        )
+        return reply.strip().replace('"', '')
+    except Exception as e:
+        logger.warning(f"Failed to draft Gemini reply ({e}); using friendly fallback.")
+        return "Thank you for watching! Stay tuned for more practical breakdowns."
 
 
 def send_telegram_digest(text: str):
