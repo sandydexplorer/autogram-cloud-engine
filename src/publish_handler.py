@@ -336,73 +336,161 @@ def handle_action(action: str, row_id: str):
                 raise RuntimeError(f"Could not download video from Cloudinary URL: {public_mp4_url}")
 
         try:
-            # 2. Instagram Reels Publish (skip if unconfigured/blank)
+            # 2. Instagram Reels Publish (skip if unconfigured/blank, isolated in independent try/except)
             ig_creds = get_token_for_niche(niche)
             ig_user_id = (ig_creds.get("user_id") or "").strip()
             ig_token = (ig_creds.get("access_token") or "").strip()
 
+            ig_configured = bool(ig_user_id and ig_token and ig_token != "INITIAL_SETUP_REQUIRED" and "your_" not in ig_token)
             ig_media_id = ""
-            if not ig_user_id or not ig_token or ig_token == "INITIAL_SETUP_REQUIRED" or "your_" in ig_token:
+            ig_error = ""
+
+            if not ig_configured:
                 logger.warning("Instagram credentials not configured for this niche; skipping Instagram publish")
             else:
-                if caption_text:
-                    ig_caption = f"{topic_title}\n\n{caption_text}\n\n{hashtags_str}".strip()
-                else:
-                    ig_caption = f"{topic_title}\n\n{full_script}\n\n{hashtags_str or '#Shorts #ReelsIndia #Creator'}".strip()
-                ig_media_id = publish_to_instagram_reels(
-                    ig_user_id=ig_user_id,
-                    access_token=ig_token,
-                    video_url=public_mp4_url,
-                    caption=ig_caption,
-                    cover_url=cover_url
-                )
+                try:
+                    if caption_text:
+                        ig_caption = f"{topic_title}\n\n{caption_text}\n\n{hashtags_str}".strip()
+                    else:
+                        default_tags = hashtags_str or "#Shorts #ReelsIndia #Creator"
+                        ig_caption = f"{topic_title}\n\n{full_script}\n\n{default_tags}".strip()
+                    ig_media_id = publish_to_instagram_reels(
+                        ig_user_id=ig_user_id,
+                        access_token=ig_token,
+                        video_url=public_mp4_url,
+                        caption=ig_caption,
+                        cover_url=cover_url
+                    )
+                except Exception as e_ig:
+                    logger.exception(f"Instagram publishing failed: {e_ig}")
+                    ig_error = str(e_ig)
 
-            # 3. YouTube Shorts Publish (Video-matched title, description & hashtags)
-            tag_list = [t.replace("#", "").strip() for t in hashtags_str.split() if t.strip()]
-            yt_description = f"{caption_text}\n\n{full_script}" if caption_text else full_script
-            yt_id = publish_to_youtube_shorts(
-                niche=niche,
-                video_path=tmp_vid_path,
-                title=topic_title,
-                description=yt_description,
-                tags=tag_list or ["Shorts", "India", niche]
-            )
+            # 3. YouTube Shorts Publish (isolated in independent try/except)
+            yt_id = ""
+            yt_error = ""
+            try:
+                tag_list = [t.replace("#", "").strip() for t in hashtags_str.split() if t.strip()]
+                yt_description = f"{caption_text}\n\n{full_script}" if caption_text else full_script
+                yt_id = publish_to_youtube_shorts(
+                    niche=niche,
+                    video_path=tmp_vid_path,
+                    title=topic_title,
+                    description=yt_description,
+                    tags=tag_list or ["Shorts", "India", niche]
+                )
+            except Exception as e_yt:
+                logger.exception(f"YouTube Shorts publishing failed: {e_yt}")
+                yt_error = str(e_yt)
 
             # 4. Permanent 5 TB Google Drive Archive (OAuth 2.0 User Storage)
-            drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
+            drive_id, web_view_link = "", ""
+            try:
+                drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
+            except Exception as e_drive:
+                logger.warning(f"Google Drive archiving encountered non-fatal error: {e_drive}")
 
-            # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
-            delete_from_cloudinary(cloudinary_public_id, resource_type="video")
-            if cloudinary_public_id:
-                delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}", resource_type="image")
+            # Determine Platform Outcomes
+            # If IG was configured, it must have succeeded; if not configured, it's considered skipped/ok
+            ig_ok = bool(ig_media_id) if ig_configured else True
+            yt_ok = bool(yt_id)
 
-            # 6. Update Master Google Sheet
-            update_content_schedule_status(
-                row_num,
-                status="PUBLISHED",
-                drive_id=drive_id,
-                yt_id=yt_id,
-                ig_id=ig_media_id
-            )
+            if ig_ok and yt_ok:
+                # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
+                delete_from_cloudinary(cloudinary_public_id, resource_type="video")
+                if cloudinary_public_id:
+                    delete_from_cloudinary(f"cover_{cloudinary_public_id.replace('reel_', '')}", resource_type="image")
 
-            # 7. Notify Operator with Live Links
-            drive_link_str = f"[View on Drive]({web_view_link})" if web_view_link else f"`{drive_id}`"
-            ig_status_str = f"`{ig_media_id}`" if ig_media_id else "Skipped (Not Configured)"
-            confirmation_msg = (
-                f"🚀 *PUBLISHED LIVE TO ALL PLATFORMS!*\n\n"
-                f"📌 *Niche:* `{niche}`\n"
-                f"🏷️ *Title:* *{topic_title}*\n\n"
-                f"📺 *YouTube Shorts:* https://youtube.com/shorts/{yt_id}\n"
-                f"📸 *Instagram Reel ID:* {ig_status_str}\n\n"
-                f"💾 *5 TB Google Drive Archive:* {drive_link_str} (`{drive_id}`)\n"
-                f"🧹 *Cloudinary Buffer:* Purged (0 MB used)"
-            )
-            send_telegram_feedback(confirmation_msg)
+                # 6. Update Master Google Sheet
+                update_content_schedule_status(
+                    row_num,
+                    status="PUBLISHED",
+                    drive_id=drive_id,
+                    yt_id=yt_id,
+                    ig_id=ig_media_id
+                )
+
+                # 7. Notify Operator with Live Links
+                drive_link_str = f"[View on Drive]({web_view_link})" if web_view_link else f"`{drive_id}`"
+                ig_status_str = f"`{ig_media_id}`" if ig_media_id else "Skipped (Not Configured)"
+                confirmation_msg = (
+                    f"🚀 *PUBLISHED LIVE TO ALL PLATFORMS!*\n\n"
+                    f"📌 *Niche:* `{niche}`\n"
+                    f"🏷️ *Title:* *{topic_title}*\n\n"
+                    f"📺 *YouTube Shorts:* https://youtube.com/shorts/{yt_id}\n"
+                    f"📸 *Instagram Reel ID:* {ig_status_str}\n\n"
+                    f"💾 *5 TB Google Drive Archive:* {drive_link_str} (`{drive_id}`)\n"
+                    f"🧹 *Cloudinary Buffer:* Purged (0 MB used)"
+                )
+                send_telegram_feedback(confirmation_msg)
+
+            elif yt_ok or ig_media_id:
+                # PARTIAL PUBLISH: Exactly one succeeded, one failed
+                # DO NOT delete Cloudinary buffer so assets remain preserved for retry
+                err_parts = []
+                if ig_error:
+                    err_parts.append(f"IG: {ig_error[:100]}")
+                if yt_error:
+                    err_parts.append(f"YT: {yt_error[:100]}")
+                err_summary = "; ".join(err_parts)[:250]
+
+                update_content_schedule_status(
+                    row_num,
+                    status="PARTIAL_PUBLISH",
+                    drive_id=drive_id,
+                    yt_id=yt_id,
+                    ig_id=ig_media_id,
+                    error_log=err_summary
+                )
+
+                yt_status_str = f"https://youtube.com/shorts/{yt_id}" if yt_id else f"FAILED ({yt_error[:120]})"
+                ig_status_str = f"`{ig_media_id}`" if ig_media_id else f"FAILED ({ig_error[:120]})"
+                drive_link_str = f"[View on Drive]({web_view_link})" if web_view_link else f"`{drive_id}`"
+
+                partial_msg = (
+                    f"⚠️ *PARTIAL PUBLISH ALERT!*\n\n"
+                    f"📌 *Niche:* `{niche}`\n"
+                    f"🏷️ *Title:* *{topic_title}*\n\n"
+                    f"📺 *YouTube Shorts:* {yt_status_str}\n"
+                    f"📸 *Instagram Reel:* {ig_status_str}\n\n"
+                    f"💾 *Drive Archive:* {drive_link_str}\n"
+                    f"🔒 *Cloudinary Buffer:* Preserved for retry without re-rendering.\n"
+                    f"🔗 *Video URL:* {public_mp4_url}"
+                )
+                send_telegram_feedback(partial_msg)
+
+            else:
+                # BOTH FAILED
+                err_parts = []
+                if ig_error:
+                    err_parts.append(f"IG: {ig_error[:100]}")
+                if yt_error:
+                    err_parts.append(f"YT: {yt_error[:100]}")
+                err_summary = "; ".join(err_parts)[:250] or "Publishing failed on both platforms"
+
+                update_content_schedule_status(
+                    row_num,
+                    status="PUBLISH_FAILED",
+                    drive_id=drive_id,
+                    yt_id=yt_id,
+                    ig_id=ig_media_id,
+                    error_log=err_summary
+                )
+                failure_msg = (
+                    f"❌ *PUBLISH FAILED ON ALL PLATFORMS*\n\n"
+                    f"📌 *Niche:* `{niche}`\n"
+                    f"🏷️ *Title:* *{topic_title}*\n\n"
+                    f"⚠️ *Errors:*\n"
+                    f"• YouTube: {yt_error[:150] or 'N/A'}\n"
+                    f"• Instagram: {ig_error[:150] or 'N/A'}\n\n"
+                    f"🔒 *Cloudinary Buffer:* Preserved.\n"
+                    f"🔗 *Video URL:* {public_mp4_url}"
+                )
+                send_telegram_feedback(failure_msg)
+                raise RuntimeError(f"Publish failed on all platforms: {err_summary}")
 
         except Exception as e:
-            logger.exception(f"Publishing failed: {e}")
-            update_content_schedule_status(row_num, status="PUBLISH_FAILED", error_log=str(e)[:250])
-            send_telegram_feedback(f"⚠️ *Publishing Error:* {e}")
+            if "status=" not in str(e):
+                logger.exception(f"Unexpected publishing handler failure: {e}")
             raise
         finally:
             if os.path.exists(tmp_vid_path):

@@ -21,6 +21,8 @@ import shutil
 import asyncio
 import logging
 import subprocess
+import re
+import unicodedata
 from typing import List, Optional, Dict, Any, Tuple
 
 import requests
@@ -63,29 +65,54 @@ NICHE_PALETTES = {
 }
 
 
-async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str, output_ass_path: str):
+def get_media_duration(file_path: str) -> float:
+    """Uses ffprobe to extract exact media duration in seconds."""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        file_path
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        return float(res.stdout.strip())
+    except Exception as e:
+        logger.warning(f"ffprobe duration check failed for {file_path}: {e}")
+        return 30.0
+
+
+def _sanitize_script_for_tts(text: str) -> str:
     """
-    Synthesizes Indian English speech using edge-tts and extracts exact word boundary timings
-    to build punchy, kinetic 2-3 word uppercase ASS captions centered at y=1150 with glowing yellow highlights.
+    Cleans script text before passing to TTS engines:
+    - Converts markdown links [label](url) -> label
+    - Strips URLs
+    - Strips markdown formatting (*, #, _, ~, `, >)
+    - Strips emojis and non-printable control characters
+    - Collapses extra whitespace
     """
-    import edge_tts
+    if not text:
+        return ""
 
-    communicate = edge_tts.Communicate(text, voice, rate="+2%", pitch="+0Hz")
-    word_boundaries = []
+    # Convert markdown links [text](url) -> text first
+    cleaned = re.sub(r"\[([^\]]+)\]\([^\)]*\)", r"\1", text)
+    # Strip standalone URLs
+    cleaned = re.sub(r"https?://\S+|www\.\S+", "", cleaned)
+    # Strip markdown syntax characters
+    cleaned = re.sub(r"[*#_~`>]", " ", cleaned)
 
-    with open(output_audio_path, "wb") as audio_file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                # offset and duration are in 100ns units (ticks). 10,000,000 ticks = 1 second.
-                offset_sec = chunk["offset"] / 10_000_000.0
-                duration_sec = chunk["duration"] / 10_000_000.0
-                word_text = chunk["text"].strip()
-                if word_text:
-                    word_boundaries.append((offset_sec, offset_sec + duration_sec, word_text))
+    # Filter characters: retain letters, numbers, punctuation, currency/math symbols, and standard whitespace
+    chars = []
+    for ch in cleaned:
+        cat = unicodedata.category(ch)
+        if ch in "\n\t " or cat.startswith(("L", "N", "P", "Z", "Sc", "Sm")):
+            chars.append(ch)
+        elif cat not in ("So", "Cs", "Cc", "Cn"):
+            chars.append(ch)
 
-    _build_kinetic_ass_subtitles(word_boundaries, text, output_ass_path)
+    cleaned = "".join(chars)
+    # Collapse multiple spaces and line breaks into single space
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
 
 
 def _is_highlight_word(word: str) -> bool:
@@ -103,12 +130,18 @@ def _is_highlight_word(word: str) -> bool:
     return clean.upper() in keywords
 
 
-def _build_kinetic_ass_subtitles(word_boundaries: List[Tuple[float, float, str]], full_script: str, ass_path: str):
+def _build_kinetic_ass_subtitles(
+    word_boundaries: List[Tuple[float, float, str]],
+    full_script: str,
+    ass_path: str,
+    actual_duration: Optional[float] = None
+):
     """
     Constructs a professional ASS subtitle script with word-by-word / 2-3 word kinetic styling:
     - Safe zone: centered at x=540, y=1500 (lower safe zone y=1380-1580, above bottom app UI)
     - Font: 74pt Bold, White with 8px solid black outline
     - Highlights key numbers/terms in electric yellow (&H0000FFFF&)
+    - Proportional timing based on actual audio duration when boundary events are absent
     """
     ass_header = """[Script Info]
 ScriptType: v4.00+
@@ -162,16 +195,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             end_str = format_ass_time(end_t)
             events.append(f"Dialogue: 0,{start_str},{end_str},AutoGramCaptions,,0,0,0,,{{\\an5\\pos(540,1500)}}{line_text}")
     else:
-        # Fallback if edge-tts word boundary events were not emitted
+        # Fallback if edge-tts word boundary events were not emitted or gTTS was used
         words = full_script.split()
         total_w = len(words)
         if total_w > 0:
-            avg_duration = 32.0 / total_w
+            target_dur = float(actual_duration) if (actual_duration and actual_duration > 0) else 32.0
+            avg_duration = target_dur / total_w
             idx = 0
             while idx < total_w:
                 group = words[idx:idx + 3]
                 start_t = idx * avg_duration
-                end_t = min(32.0, (idx + len(group)) * avg_duration)
+                end_t = min(target_dur, (idx + len(group)) * avg_duration)
                 idx += len(group)
 
                 formatted = []
@@ -190,20 +224,96 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(ass_header + "\n".join(events) + "\n")
 
 
-def get_media_duration(file_path: str) -> float:
-    """Uses ffprobe to extract exact media duration in seconds."""
-    cmd = [
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        file_path
-    ]
-    try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
-        return float(res.stdout.strip())
-    except Exception as e:
-        logger.warning(f"ffprobe duration check failed for {file_path}: {e}")
-        return 30.0
+async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str, output_ass_path: str):
+    """
+    Synthesizes speech using edge-tts with multi-attempt retry, neural voice rotation,
+    and guaranteed gTTS fallback. Extracts exact word boundary timings to build kinetic
+    2-3 word uppercase ASS captions centered in the vertical safe zone.
+    """
+    import edge_tts
+
+    clean_text = _sanitize_script_for_tts(text)
+    if not clean_text:
+        logger.warning("Sanitized script text is empty; reverting to stripped raw text.")
+        clean_text = text.strip()
+    if not clean_text:
+        raise ValueError("Cannot synthesize audio: script text is completely empty.")
+
+    # Voice rotation fallback chain
+    candidate_voices = [voice]
+    fallback_voices = ["en-IN-PrabhatNeural", "en-IN-NeerjaNeural", "en-US-AndrewNeural", "en-US-GuyNeural"]
+    for fv in fallback_voices:
+        if fv not in candidate_voices:
+            candidate_voices.append(fv)
+
+    edge_tts_success = False
+
+    for attempt, current_voice in enumerate(candidate_voices[:3]):
+        try:
+            logger.info(f"Synthesizing voiceover via edge-tts (attempt {attempt + 1}/3) with voice '{current_voice}'...")
+            communicate = edge_tts.Communicate(clean_text, current_voice, rate="+2%", pitch="+0Hz")
+            word_boundaries = []
+
+            with open(output_audio_path, "wb") as audio_file:
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        audio_file.write(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        offset_sec = chunk["offset"] / 10_000_000.0
+                        duration_sec = chunk["duration"] / 10_000_000.0
+                        word_text = chunk["text"].strip()
+                        if word_text:
+                            word_boundaries.append((offset_sec, offset_sec + duration_sec, word_text))
+
+            if os.path.exists(output_audio_path) and os.path.getsize(output_audio_path) > 1024:
+                actual_dur = get_media_duration(output_audio_path)
+                _build_kinetic_ass_subtitles(word_boundaries, clean_text, output_ass_path, actual_duration=actual_dur)
+                audio_size = os.path.getsize(output_audio_path)
+                logger.info(
+                    f"edge-tts synthesis successful with '{current_voice}' "
+                    f"(duration: {actual_dur:.2f}s, size: {audio_size} bytes)"
+                )
+                edge_tts_success = True
+                break
+            else:
+                curr_size = os.path.getsize(output_audio_path) if os.path.exists(output_audio_path) else 0
+                logger.warning(
+                    f"edge-tts attempt {attempt + 1}/3 produced invalid or empty audio "
+                    f"({output_audio_path}, size={curr_size})"
+                )
+        except Exception as e:
+            logger.warning(f"edge-tts attempt {attempt + 1}/3 with voice '{current_voice}' failed: {e}")
+
+        if attempt < 2:
+            backoff_sec = 2 ** (attempt + 1)  # 2s, 4s
+            logger.info(f"Retrying edge-tts in {backoff_sec}s with next voice candidate...")
+            await asyncio.sleep(backoff_sec)
+
+    if not edge_tts_success:
+        logger.warning("All edge-tts attempts failed. Engaging guaranteed gTTS fallback synthesis...")
+        try:
+            from gtts import gTTS
+            try:
+                tts = gTTS(text=clean_text, lang="en", tld="co.in")
+                tts.save(output_audio_path)
+            except Exception as e_coin:
+                logger.warning(f"gTTS with tld='co.in' failed ({e_coin}); falling back to standard tld='com'...")
+                tts = gTTS(text=clean_text, lang="en")
+                tts.save(output_audio_path)
+
+            if not os.path.exists(output_audio_path) or os.path.getsize(output_audio_path) <= 1024:
+                raise RuntimeError(f"gTTS audio generation produced missing or invalid file: {output_audio_path}")
+
+            actual_dur = get_media_duration(output_audio_path)
+            audio_size = os.path.getsize(output_audio_path)
+            logger.info(
+                f"gTTS fallback synthesis successful "
+                f"(duration: {actual_dur:.2f}s, size: {audio_size} bytes)"
+            )
+            _build_kinetic_ass_subtitles([], clean_text, output_ass_path, actual_duration=actual_dur)
+        except Exception as gtts_err:
+            logger.exception(f"Both edge-tts and gTTS fallback synthesis failed: {gtts_err}")
+            raise RuntimeError(f"Fatal voice synthesis error: {gtts_err}") from gtts_err
 
 
 def synthesize_copyright_free_ambient(duration_sec: float, output_wav_path: str):
