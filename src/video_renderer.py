@@ -122,6 +122,74 @@ def _sanitize_script_for_tts(text: str) -> str:
     return cleaned
 
 
+PRONUNCIATION_MAP = [
+    (r"\b[pP]aneer\b", "Puh-neer"),
+    (r"\b[aA]mla\b", "Aam-la"),
+    (r"\b[cC]hana\b", "Chuh-na"),
+    (r"\b[sS]attu\b", "Suht-too"),
+    (r"\b[gG]hee\b", "Ghee"),
+    (r"\b[rR]oti\b", "Roh-tee"),
+    (r"\b[dD]al\b", "Dahl"),
+    (r"\b[kK]hichdi\b", "Khich-dee"),
+    (r"\b[cC]hai\b", "Chai"),
+    (r"\b[aA]yurveda\b", "Eye-yur-vay-da"),
+    (r"\b[aA]yurvedic\b", "Eye-yur-vay-dik"),
+    (r"\b[aA]shwagandha\b", "Ash-wuh-gun-dha"),
+    (r"\b[tT]urmeric\b", "Tur-mer-ik"),
+    (r"\b[bB]adam\b", "Bah-dahm"),
+    (r"\b[nN]8[nN]\b", "N-eight-N"),
+    (r"\b[sS][eE][bB][iI]\b", "Say-bee"),
+    (r"\b[nN][pP][sS]\b", "N-P-S"),
+    (r"\b[sS][iI][pP]\b", "S-I-P"),
+    (r"\b[vV][pP][fF]\b", "V-P-F"),
+    (r"\b[eE][pP][fF]\b", "E-P-F"),
+    (r"\b[pP][pP][fF]\b", "P-P-F"),
+    (r"\b[rR][bB][iI]\b", "R-B-I"),
+    (r"\b[fF][dD]\b", "F-D"),
+    (r"\b[rR][dD]\b", "R-D"),
+    (r"\b[iI][tT][rR]\b", "I-T-R"),
+    (r"\b[lL][lL][mM]\b", "L-L-M"),
+    (r"\b[gG][pP][tT]\b", "G-P-T"),
+    (r"\b[aA][pP][iI]\b", "A-P-I"),
+]
+
+PHONETIC_TO_ORIGINAL = {
+    "PUH-NEER": "PANEER",
+    "AAM-LA": "AMLA",
+    "CHUH-NA": "CHANA",
+    "SUHT-TOO": "SATTU",
+    "N-EIGHT-N": "N8N",
+    "SAY-BEE": "SEBI",
+    "S-I-P": "SIP",
+    "N-P-S": "NPS",
+    "V-P-F": "VPF",
+    "E-P-F": "EPF",
+    "P-P-F": "PPF",
+    "R-B-I": "RBI",
+    "F-D": "FD",
+    "R-D": "RD",
+    "I-T-R": "ITR",
+    "L-L-M": "LLM",
+    "G-P-T": "GPT",
+    "A-P-I": "API",
+    "DAHL": "DAL",
+    "ROH-TEE": "ROTI",
+    "KHICH-DEE": "KHICHDI",
+    "EYE-YUR-VAY-DA": "AYURVEDA",
+    "EYE-YUR-VAY-DIK": "AYURVEDIC",
+    "ASH-WUH-GUN-DHA": "ASHWAGANDHA",
+    "BAH-DAHM": "BADAM"
+}
+
+
+def _apply_pronunciation_map(text: str) -> str:
+    """Normalizes Indian terms and financial/tech acronyms for crisp edge-tts neural pronunciation."""
+    res = text
+    for pattern, replacement in PRONUNCIATION_MAP:
+        res = re.sub(pattern, replacement, res)
+    return res
+
+
 def _is_highlight_word(word: str) -> bool:
     """Detects numbers, currencies, percentages, and high-impact action keywords to highlight in yellow."""
     clean = word.strip(".,!?:;\"'()[]{}")
@@ -148,6 +216,7 @@ def _build_kinetic_ass_subtitles(
     - Safe zone: centered at x=540, y=1500 (lower safe zone y=1380-1580, above bottom app UI)
     - Font: 74pt Bold, White with 8px solid black outline
     - Highlights key numbers/terms in electric yellow (&H0000FFFF&)
+    - Preserves original dictionary spelling (e.g. PANEER, AMLA, SEBI) even if TTS synthesized phonetic words
     - Proportional timing based on actual audio duration when boundary events are absent
     """
     ass_header = """[Script Info]
@@ -191,11 +260,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             formatted_words = []
             for _, _, w in group:
-                upper_w = w.upper()
-                if _is_highlight_word(w):
-                    formatted_words.append(f"{{\\c&H0000FFFF&}}{upper_w}{{\\c&H00FFFFFF&}}")
+                upper_raw = w.upper().strip(".,!?:;\"'()[]{}")
+                # Map phonetic TTS tokens back to pristine original spelling
+                restored_w = PHONETIC_TO_ORIGINAL.get(upper_raw, w.upper())
+                if _is_highlight_word(restored_w):
+                    formatted_words.append(f"{{\\c&H0000FFFF&}}{restored_w}{{\\c&H00FFFFFF&}}")
                 else:
-                    formatted_words.append(upper_w)
+                    formatted_words.append(restored_w)
 
             line_text = " ".join(formatted_words)
             start_str = format_ass_time(start_t)
@@ -217,10 +288,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
                 formatted = []
                 for w in group:
-                    if _is_highlight_word(w):
-                        formatted.append(f"{{\\c&H0000FFFF&}}{w.upper()}{{\\c&H00FFFFFF&}}")
+                    upper_raw = w.upper().strip(".,!?:;\"'()[]{}")
+                    restored_w = PHONETIC_TO_ORIGINAL.get(upper_raw, w.upper())
+                    if _is_highlight_word(restored_w):
+                        formatted.append(f"{{\\c&H0000FFFF&}}{restored_w}{{\\c&H00FFFFFF&}}")
                     else:
-                        formatted.append(w.upper())
+                        formatted.append(restored_w)
 
                 line_text = " ".join(formatted)
                 start_str = format_ass_time(start_t)
@@ -233,8 +306,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str, output_ass_path: str):
     """
-    Synthesizes speech using edge-tts with rate="+8%", multi-attempt retry,
-    en-US crisp neural voice rotation, and guaranteed gTTS fallback.
+    Synthesizes speech using edge-tts with rate="+0%" (natural conversational pace),
+    multi-attempt retry, en-US crisp neural voice rotation, pronunciation normalization for Indian
+    context, and guaranteed gTTS fallback.
     Extracts exact word boundary timings to build kinetic 2-3 word uppercase ASS captions.
     """
     import edge_tts
@@ -245,6 +319,9 @@ async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str
         clean_text = text.strip()
     if not clean_text:
         raise ValueError("Cannot synthesize audio: script text is completely empty.")
+
+    # Apply Indian-term & acronym phonetic pronunciation map specifically for voice engine
+    speech_text = _apply_pronunciation_map(clean_text)
 
     # Crisp en-US male neural voice with robust 4-voice fallback chain
     default_voice = voice or "en-US-AndrewNeural"
@@ -258,8 +335,8 @@ async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str
 
     for attempt, current_voice in enumerate(candidate_voices[:4]):
         try:
-            logger.info(f"Synthesizing voiceover via edge-tts (attempt {attempt + 1}/4) with voice '{current_voice}' at rate +8%...")
-            communicate = edge_tts.Communicate(clean_text, current_voice, rate="+8%", pitch="+0Hz")
+            logger.info(f"Synthesizing voiceover via edge-tts (attempt {attempt + 1}/4) with voice '{current_voice}' at rate +0%...")
+            communicate = edge_tts.Communicate(speech_text, current_voice, rate="+0%", pitch="+0Hz")
             word_boundaries = []
 
             with open(output_audio_path, "wb") as audio_file:
@@ -302,11 +379,11 @@ async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str
         try:
             from gtts import gTTS
             try:
-                tts = gTTS(text=clean_text, lang="en", tld="co.in")
+                tts = gTTS(text=speech_text, lang="en", tld="co.in")
                 tts.save(output_audio_path)
             except Exception as e_coin:
                 logger.warning(f"gTTS with tld='co.in' failed ({e_coin}); falling back to standard tld='com'...")
-                tts = gTTS(text=clean_text, lang="en")
+                tts = gTTS(text=speech_text, lang="en")
                 tts.save(output_audio_path)
 
             if not os.path.exists(output_audio_path) or os.path.getsize(output_audio_path) <= 1024:
@@ -999,6 +1076,212 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(ass_header + "\n".join(events) + "\n")
 
 
+def _ensure_pen_sprite(assets_dir: str = "assets") -> str:
+    """
+    Ensures assets/pen_hand.png exists with a clean tilted drawing stylus sprite.
+    Tip is at (20, 140) pointing diagonally down-left at 45 degrees in a 160x160 RGBA canvas.
+    """
+    os.makedirs(assets_dir, exist_ok=True)
+    pen_path = os.path.join(assets_dir, "pen_hand.png")
+    if os.path.exists(pen_path) and os.path.getsize(pen_path) > 512:
+        return pen_path
+
+    size = 160
+    pen_img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(pen_img)
+
+    # Drawing tip: needle point at (20, 140)
+    nib_pts = [(20, 140), (28, 126), (34, 132)]
+    draw.polygon(nib_pts, fill=(35, 35, 38, 255))
+
+    # Metallic nib collar
+    collar_pts = [(28, 126), (34, 132), (48, 118), (42, 112)]
+    draw.polygon(collar_pts, fill=(185, 190, 200, 255))
+
+    # Sleek pen barrel (angled at 45 deg)
+    barrel_pts = [(42, 112), (48, 118), (124, 42), (118, 36)]
+    draw.polygon(barrel_pts, fill=(245, 245, 248, 255))
+
+    # Electric blue accent ring
+    ring_pts = [(62, 92), (68, 98), (74, 92), (68, 86)]
+    draw.polygon(ring_pts, fill=(37, 99, 235, 255))
+
+    # Stylus cap / top
+    rear_pts = [(118, 36), (124, 42), (142, 24), (136, 18)]
+    draw.polygon(rear_pts, fill=(70, 75, 85, 255))
+
+    pen_img.save(pen_path)
+    logger.info(f"Generated procedural pen sprite at {pen_path}")
+    return pen_path
+
+
+def _simplify_query_for_search(raw_query: str) -> str:
+    """
+    Extracts 1-3 core nouns from long descriptive prompts (e.g. 'Close Up Of Fresh Indian Amla Fruit On Table')
+    so that search APIs return accurate, non-empty results instead of failing.
+    """
+    clean = re.sub(r"[#*_\(\)\[\]]", " ", raw_query)
+    stop_words = {
+        "close", "up", "of", "fresh", "indian", "a", "an", "the", "in", "on", "at",
+        "with", "and", "or", "for", "from", "showing", "view", "background",
+        "shot", "table", "hand", "holding", "plate", "bowl", "high", "quality",
+        "concept", "illustration", "photo", "image", "minimal", "vector"
+    }
+    words = [w.strip() for w in clean.split() if w.strip().lower() not in stop_words and len(w.strip()) > 2]
+    if not words:
+        words = [w.strip() for w in clean.split() if len(w.strip()) > 2]
+    return " ".join(words[:2]) if words else "concept"
+
+
+def _is_valid_image(img_path: str) -> bool:
+    """Verifies image file exists, opens cleanly in PIL, and has reasonable pixel variance (not blank/X)."""
+    if not os.path.exists(img_path) or os.path.getsize(img_path) < 2048:
+        return False
+    try:
+        with Image.open(img_path) as im:
+            im.verify()
+        with Image.open(img_path) as im:
+            gray = im.convert("L")
+            arr = np.array(gray, dtype=np.float32)
+            if np.var(arr) < 80:
+                logger.warning(f"Image {img_path} has low variance ({np.var(arr):.1f}); rejecting blank/flat image.")
+                return False
+        return True
+    except Exception as e:
+        logger.warning(f"Image validation check failed for {img_path}: {e}")
+        return False
+
+
+def _draw_procedural_whiteboard_icon(niche: str, query: str, out_path: str):
+    """
+    Procedurally draws a crisp, high-variance educational line-art illustration matching the topic.
+    Guaranteed 100% reliable fallback: NEVER draws a square with diagonal X lines.
+    """
+    size = 1024
+    img = Image.new("RGB", (size, size), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    stroke_color = (38, 40, 48)
+
+    q_lower = query.lower()
+
+    if niche == "desi_fitness" or any(k in q_lower for k in ("fitness", "protein", "diet", "gym", "amla", "paneer", "health")):
+        # Clean nutrition scale / barbell / bowl emblem
+        draw.ellipse([260, 260, 764, 764], outline=stroke_color, width=12)
+        # Weighing balance needle and pivot
+        draw.polygon([(512, 360), (496, 520), (528, 520)], fill=stroke_color)
+        draw.ellipse([492, 500, 532, 540], fill=stroke_color)
+        # Balance scale beam
+        draw.line([(320, 560), (704, 560)], fill=stroke_color, width=14)
+        draw.line([(360, 560), (360, 680)], fill=stroke_color, width=8)
+        draw.line([(664, 560), (664, 680)], fill=stroke_color, width=8)
+        # Scale pans
+        draw.arc([310, 640, 410, 720], 0, 180, fill=stroke_color, width=10)
+        draw.arc([614, 640, 714, 720], 0, 180, fill=stroke_color, width=10)
+        # Calibration ticks
+        for angle_deg in range(210, 340, 30):
+            rad = math.radians(angle_deg)
+            x1 = int(512 + 200 * math.cos(rad))
+            y1 = int(512 + 200 * math.sin(rad))
+            x2 = int(512 + 230 * math.cos(rad))
+            y2 = int(512 + 230 * math.sin(rad))
+            draw.line([(x1, y1), (x2, y2)], fill=stroke_color, width=8)
+
+    elif niche == "indian_finance" or any(k in q_lower for k in ("finance", "tax", "money", "rupee", "sip", "sebi", "stock")):
+        # Financial growth chart with upward trend arrow & Rupee badge
+        draw.rectangle([200, 200, 824, 824], outline=stroke_color, width=12)
+        # Axes
+        draw.line([(260, 760), (780, 760)], fill=stroke_color, width=10)
+        draw.line([(260, 760), (260, 260)], fill=stroke_color, width=10)
+        # Upward exponential curve
+        curve_pts = [(280, 720), (380, 680), (480, 600), (580, 470), (720, 320)]
+        for i in range(len(curve_pts) - 1):
+            draw.line([curve_pts[i], curve_pts[i + 1]], fill=stroke_color, width=14)
+            draw.ellipse([curve_pts[i][0] - 12, curve_pts[i][1] - 12, curve_pts[i][0] + 12, curve_pts[i][1] + 12], fill=stroke_color)
+        # Arrowhead
+        draw.polygon([(720, 320), (660, 330), (710, 380)], fill=stroke_color)
+        # Rupee symbol circle badge in top-left
+        draw.ellipse([310, 280, 430, 400], outline=stroke_color, width=8)
+        draw.line([(345, 315), (395, 315)], fill=stroke_color, width=8)
+        draw.line([(345, 335), (395, 335)], fill=stroke_color, width=8)
+        draw.arc([335, 335, 395, 375], 270, 90, fill=stroke_color, width=8)
+        draw.line([(355, 370), (390, 390)], fill=stroke_color, width=8)
+
+    elif niche == "ai_workflows" or any(k in q_lower for k in ("ai", "workflow", "n8n", "tool", "automation", "tech", "code")):
+        # Interconnected workflow pipeline diagram + gear icon
+        draw.rectangle([200, 200, 824, 824], outline=stroke_color, width=12)
+        # Pipeline nodes
+        nodes = [(320, 512), (512, 360), (512, 664), (704, 512)]
+        for nx, ny in nodes:
+            draw.rectangle([nx - 55, ny - 55, nx + 55, ny + 55], outline=stroke_color, width=10)
+        # Connecting arrows
+        draw.line([(375, 512), (457, 360)], fill=stroke_color, width=8)
+        draw.line([(375, 512), (457, 664)], fill=stroke_color, width=8)
+        draw.line([(567, 360), (649, 512)], fill=stroke_color, width=8)
+        draw.line([(567, 664), (649, 512)], fill=stroke_color, width=8)
+        # Mini gear teeth on center nodes
+        draw.ellipse([487, 487, 537, 537], outline=stroke_color, width=8)
+
+    else:
+        # General Educational Concept: Lightbulb / Checkmark Emblem
+        draw.ellipse([260, 260, 764, 764], outline=stroke_color, width=12)
+        # Checkmark inside circle
+        draw.line([(360, 520), (470, 630)], fill=stroke_color, width=16)
+        draw.line([(470, 630), (670, 410)], fill=stroke_color, width=16)
+        # Subtle radiating insight lines
+        for ang in (30, 75, 120, 165, 210, 255, 300, 345):
+            rad = math.radians(ang)
+            x1 = int(512 + 270 * math.cos(rad))
+            y1 = int(512 + 270 * math.sin(rad))
+            x2 = int(512 + 310 * math.cos(rad))
+            y2 = int(512 + 310 * math.sin(rad))
+            draw.line([(x1, y1), (x2, y2)], fill=stroke_color, width=8)
+
+    img.save(out_path)
+    logger.info(f"Generated clean procedural whiteboard vector icon for '{query}' at {out_path}")
+
+
+def _derive_section_label(idx: int, total_scenes: int, niche: str) -> Tuple[str, str]:
+    """
+    Returns clean viewer-facing (section_label, callout_text) for scene idx:
+    e.g. ('MYTH #1', 'COMMON CLAIM'), ('GROUND TRUTH #1', 'SCIENCE FACT').
+    """
+    if niche == "desi_fitness":
+        labels = [
+            ("THE REALITY", "HEALTH CHECK"),
+            ("MYTH #1", "COMMON CLAIM"),
+            ("GROUND TRUTH #1", "NUTRITION FACT"),
+            ("MYTH #2", "WHAT DIETS SAY"),
+            ("GROUND TRUTH #2", "ACTUAL SCIENCE"),
+            ("STEP #1", "DAILY PORTION"),
+            ("STEP #2", "MACRO SPLIT"),
+            ("THE VERDICT", "ACTIONABLE RULE"),
+        ]
+    elif niche == "indian_finance":
+        labels = [
+            ("MONEY HOOK", "TAX & WEALTH"),
+            ("MYTH #1", "OLD ADVICE"),
+            ("GROUND TRUTH #1", "THE REAL MATH"),
+            ("MYTH #2", "BANK CLAIM"),
+            ("GROUND TRUTH #2", "NET RETURNS"),
+            ("STEP #1", "SMART SETUP"),
+            ("STEP #2", "COMPOUNDING"),
+            ("THE VERDICT", "FINANCIAL ACTION"),
+        ]
+    else:
+        labels = [
+            ("AI SHORTCUT", "QUICK OVERVIEW"),
+            ("STEP #1", "WORKFLOW TRIGGER"),
+            ("STEP #2", "AI AUTOMATION"),
+            ("STEP #3", "DATA PIPELINE"),
+            ("PRO TIP", "AVOID API TRAPS"),
+            ("THE RESULT", "10X EFFICIENCY"),
+            ("ACTION PLAN", "TEST TODAY"),
+        ]
+    if idx < len(labels):
+        return labels[idx]
+    return (f"POINT #{idx + 1}", "KEY TAKEAWAY")
+
+
 def _get_whiteboard_font(size: int = 52):
     """Loads Patrick Hand or Caveat handwritten font, with local caching and DejaVu fallback."""
     tmp_dir = tempfile.gettempdir()
@@ -1055,51 +1338,85 @@ def _convert_to_pencil_sketch(image_path: str, output_path: str) -> str:
     return output_path
 
 
-def _fetch_whiteboard_visual(query: str, out_path: str, idx: int, pixabay_key: str = "") -> Dict[str, str]:
+def _fetch_whiteboard_visual(
+    query: str,
+    out_path: str,
+    idx: int,
+    niche: str = "",
+    pixabay_key: str = ""
+) -> Dict[str, str]:
     """
-    Fetches visual from Pollinations.ai line-art endpoint with Pixabay image fallback,
-    and converts it into a crisp pencil sketch.
+    Multi-tiered visual retriever for whiteboard explainer:
+    1. Pollinations.ai line-art (model=turbo, fast 10s response)
+    2. Pixabay Images API with simplified core keywords
+    3. Wikimedia Commons public domain illustration search
+    4. Procedural clean vector line-art fallback (Guaranteed: zero broken X placeholder)
     """
-    clean_query = query.replace("#", "").strip()
-    encoded_prompt = urllib.parse.quote(f"{clean_query} minimalist clean line art pencil sketch black and white pure white background no shading no text")
-    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true&seed={idx + 42}&model=flux"
-
+    clean_keyword = _simplify_query_for_search(query)
     raw_download_path = out_path + ".raw.jpg"
-    meta = {"source": "Pollinations.ai", "id": f"poll_{idx}", "creator": "AI Line Art", "url": pollinations_url}
+    meta = {"source": "Pollinations.ai", "id": f"poll_{idx}", "creator": "AI Line Art", "url": "ai"}
 
     download_ok = False
+
+    # Tier 1: Pollinations AI Turbo line-art
     try:
-        logger.info(f"Fetching whiteboard visual from Pollinations.ai: {clean_query}")
+        encoded_prompt = urllib.parse.quote(
+            f"{clean_keyword} minimal clean line art pencil sketch black and white pure white background no shading no text"
+        )
+        pollinations_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true&seed={idx + 42}&model=turbo"
+        logger.info(f"Fetching whiteboard visual from Pollinations.ai (turbo): {clean_keyword}")
         resp = requests.get(pollinations_url, timeout=12)
         if resp.status_code == 200 and len(resp.content) > 2048:
             with open(raw_download_path, "wb") as f:
                 f.write(resp.content)
-            download_ok = True
+            if _is_valid_image(raw_download_path):
+                meta["url"] = pollinations_url
+                download_ok = True
     except Exception as e:
-        logger.warning(f"Pollinations.ai visual fetch error ({e}); falling back to Pixabay image...")
+        logger.warning(f"Pollinations.ai visual fetch error ({e}); falling back to Pixabay...")
 
+    # Tier 2: Pixabay Images with simplified keywords
     if not download_ok:
-        pb_img = _fetch_pixabay_image(clean_query, pixabay_key)
-        if pb_img and pb_img.get("url"):
+        pb_img = _fetch_pixabay_image(clean_keyword, pixabay_key)
+        if pb_img and pb_img.get("download_url"):
             try:
-                r_pb = requests.get(pb_img["url"], timeout=15)
+                r_pb = requests.get(pb_img["download_url"], timeout=12)
                 if r_pb.status_code == 200 and len(r_pb.content) > 1024:
                     with open(raw_download_path, "wb") as f:
                         f.write(r_pb.content)
-                    meta = pb_img
-                    download_ok = True
+                    if _is_valid_image(raw_download_path):
+                        meta = pb_img
+                        download_ok = True
             except Exception as e_pb:
                 logger.warning(f"Pixabay image download error: {e_pb}")
 
+    # Tier 3: Wikimedia Commons search for high-res encyclopedic graphic
     if not download_ok:
-        # Generate clean line art canvas if both APIs are unreachable
-        blank = Image.new("RGB", (1024, 1024), (255, 255, 255))
-        d = ImageDraw.Draw(blank)
-        d.rectangle([160, 160, 864, 864], outline=(40, 40, 40), width=8)
-        d.line([160, 160, 864, 864], fill=(40, 40, 40), width=6)
-        d.line([160, 864, 864, 160], fill=(40, 40, 40), width=6)
-        blank.save(raw_download_path)
-        meta = {"source": "SyntheticFallback", "id": f"syn_{idx}", "creator": "AutoGram", "url": "local"}
+        try:
+            wiki_term = urllib.parse.quote(clean_keyword)
+            wiki_url = f"https://en.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&pithumbsize=1024&titles={wiki_term}"
+            r_w = requests.get(wiki_url, timeout=10)
+            if r_w.status_code == 200:
+                pages = r_w.json().get("query", {}).get("pages", {})
+                for _, p_data in pages.items():
+                    thumb = p_data.get("thumbnail", {}).get("source")
+                    if thumb:
+                        r_img = requests.get(thumb, timeout=12)
+                        if r_img.status_code == 200:
+                            with open(raw_download_path, "wb") as f:
+                                f.write(r_img.content)
+                            if _is_valid_image(raw_download_path):
+                                download_ok = True
+                                meta = {"source": "Wikimedia", "id": f"wiki_{idx}", "creator": "Wikipedia", "url": thumb}
+                            break
+        except Exception as e_wiki:
+            logger.debug(f"Wikimedia visual fallback note: {e_wiki}")
+
+    # Tier 4: Procedural vector illustration (Guaranteed 100% reliability, NEVER an X placeholder)
+    if not download_ok:
+        logger.info(f"Using clean procedural vector illustration for '{clean_keyword}' ({niche}).")
+        _draw_procedural_whiteboard_icon(niche, clean_keyword, raw_download_path)
+        meta = {"source": "AutoGram Icon", "id": f"icon_{idx}", "creator": "AutoGram Engine", "url": "local"}
 
     _convert_to_pencil_sketch(raw_download_path, out_path)
     if os.path.exists(raw_download_path):
@@ -1108,74 +1425,167 @@ def _fetch_whiteboard_visual(query: str, out_path: str, idx: int, pixabay_key: s
     return meta
 
 
+def _extract_stroke_reveal_map(
+    sketch_path: str,
+    target_size: int = 800
+) -> Tuple[np.ndarray, np.ndarray, List[Tuple[int, int]]]:
+    """
+    Extracts ordered contour drawing stroke coordinates from pencil sketch using cv2 or PIL fallback.
+    Returns:
+    - sketch_roi: float32 normalized sketch array (target_size x target_size)
+    - reveal_map: float32 map where each pixel has a reveal time threshold in [0.0, 1.0]
+    - stroke_path: ordered list of (x, y) coordinates for pen tip tracking
+    """
+    sketch_img = Image.open(sketch_path).convert("L")
+    sketch_img = sketch_img.resize((target_size, target_size), Image.Resampling.LANCZOS)
+    sketch_roi = np.array(sketch_img, dtype=np.float32) / 255.0
+
+    dark_mask = sketch_roi < 0.85
+    stroke_path = []
+
+    # 1. Try OpenCV contour extraction
+    try:
+        import cv2
+        binary = ((1.0 - sketch_roi) * 255).astype(np.uint8)
+        edges = cv2.Canny(binary, 50, 150)
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        # Sort contours top-to-bottom, slight left-to-right slant
+        sorted_contours = sorted(
+            contours,
+            key=lambda c: (cv2.boundingRect(c)[1] + 0.35 * cv2.boundingRect(c)[0])
+        )
+        for c in sorted_contours:
+            pts = c.reshape(-1, 2)
+            for pt in pts[::2]:
+                stroke_path.append((int(pt[0]), int(pt[1])))
+    except Exception as cv_err:
+        logger.debug(f"OpenCV contour extraction note: {cv_err}")
+
+    # 2. PIL/NumPy sorted dark-pixel fallback
+    if len(stroke_path) < 30:
+        dark_y, dark_x = np.where(dark_mask)
+        if len(dark_x) > 0:
+            sort_keys = dark_y.astype(np.float32) + 0.35 * dark_x.astype(np.float32)
+            order = np.argsort(sort_keys)
+            sorted_x = dark_x[order]
+            sorted_y = dark_y[order]
+            step = max(1, len(sorted_x) // 1500)
+            for i in range(0, len(sorted_x), step):
+                stroke_path.append((int(sorted_x[i]), int(sorted_y[i])))
+
+    # 3. Default smooth path if line count is very low
+    if len(stroke_path) < 10:
+        for theta in np.linspace(0, 2 * np.pi, 120):
+            stroke_path.append((
+                int(target_size / 2 + 180 * math.cos(theta)),
+                int(target_size / 2 + 180 * math.sin(theta))
+            ))
+
+    # 4. Construct progressive reveal map
+    yy, xx = np.mgrid[0:target_size, 0:target_size]
+    reveal_map = (0.25 * (xx / float(target_size)) + 0.75 * (yy / float(target_size))).astype(np.float32)
+
+    total_pts = len(stroke_path)
+    for i in range(0, total_pts, 3):
+        prog = i / float(total_pts)
+        px, py = stroke_path[i]
+        x1, x2 = max(0, px - 5), min(target_size, px + 6)
+        y1, y2 = max(0, py - 5), min(target_size, py + 6)
+        reveal_map[y1:y2, x1:x2] = np.minimum(reveal_map[y1:y2, x1:x2], prog)
+
+    return sketch_roi, reveal_map, stroke_path
+
+
 def _generate_whiteboard_scene_clip(
     query: str,
     output_clip_path: str,
     duration_sec: float,
     scene_num: int,
     category_pill: Optional[str] = None,
+    section_label: Optional[str] = None,
+    callout_text: Optional[str] = None,
+    niche: str = "",
     pixabay_key: str = ""
 ) -> Dict[str, str]:
     """
     Renders vertical 1080x1920 whiteboard explainer scene:
     - Off-white paper canvas (#FAF9F6)
-    - Scene header + numbered callout (#1, #2, etc.) in handwritten font
-    - Center line-art pencil sketch
-    - Progressive left-to-right / top-to-bottom 'hand-drawing' reveal over ~2.2s, holding for remaining time.
+    - Clean viewer-facing section label (e.g. MYTH #1, GROUND TRUTH #1) and concise Title Case header
+    - Progressive contour stroke drawing with pen sprite (assets/pen_hand.png) tracking the active point
+    - Concise 2-3 word handwritten key-point callout banner beside the sketch
+    - Pen retracts after ~60% of duration, holding the complete visual cleanly.
     """
     out_dir = os.path.dirname(output_clip_path)
     sketch_path = os.path.join(out_dir, f"sketch_{scene_num}.png")
-    meta = _fetch_whiteboard_visual(query, sketch_path, scene_num, pixabay_key)
+    meta = _fetch_whiteboard_visual(query, sketch_path, scene_num, niche=niche, pixabay_key=pixabay_key)
 
-    # 1. Prepare Base Paper Canvas (#FAF9F6)
+    # 1. Base Paper Canvas (#FAF9F6)
     width, height = 1080, 1920
     canvas = Image.new("RGB", (width, height), (250, 249, 246))
     draw = ImageDraw.Draw(canvas)
 
     font_title = _get_whiteboard_font(52)
     font_badge = _get_whiteboard_font(38)
+    font_callout = _get_whiteboard_font(42)
 
-    # Top Header: Category Pill & Numbered Callout (#1, #2, etc.)
-    callout_str = f"#{scene_num}" if scene_num > 0 else "KEY CONCEPT"
+    # Top Header: Category Pill & Section Callout (e.g. MYTH #1, GROUND TRUTH #1)
+    callout_str = section_label if section_label else (f"#{scene_num}" if scene_num > 0 else "KEY CONCEPT")
     badge_text = f"{callout_str} • {category_pill or 'EXPLAINER'}".upper()
 
     pill_w = len(badge_text) * 22 + 50
     pill_x1 = (width - pill_w) // 2
-    pill_y1 = 180
+    pill_y1 = 170
     pill_x2 = pill_x1 + pill_w
     pill_y2 = pill_y1 + 65
     draw.rounded_rectangle([pill_x1, pill_y1, pill_x2, pill_y2], radius=16, fill=(240, 238, 233), outline=(60, 64, 72), width=3)
     draw.text((width // 2, pill_y1 + 32), badge_text, font=font_badge, fill=(45, 55, 72), anchor="mm")
 
-    display_title = query.replace("#", "").strip()
-    if len(display_title) > 36:
-        display_title = display_title[:34] + "..."
-    draw.text((width // 2, 285), display_title.title(), font=font_title, fill=(26, 32, 44), anchor="mm")
-    draw.line([(width // 2) - 160, 325, (width // 2) + 160, 325], fill=(80, 85, 95), width=3)
+    # Clean display title derived from simplified keywords (NOT raw prompt)
+    clean_kw = _simplify_query_for_search(query)
+    display_title = clean_kw.title()
+    if len(display_title) > 34:
+        display_title = display_title[:32] + "..."
+    draw.text((width // 2, 280), display_title, font=font_title, fill=(26, 32, 44), anchor="mm")
+    draw.line([(width // 2) - 160, 320, (width // 2) + 160, 320], fill=(80, 85, 95), width=3)
+
+    # Handwritten Key-Point Callout Banner below sketch
+    if callout_text:
+        callout_clean = callout_text.upper().strip()
+        banner_w = min(len(callout_clean) * 24 + 60, 880)
+        bx1 = (width - banner_w) // 2
+        bx2 = bx1 + banner_w
+        by1, by2 = 1330, 1420
+        draw.rounded_rectangle([bx1, by1, bx2, by2], radius=14, fill=(255, 252, 230), outline=(190, 175, 110), width=2)
+        draw.text((width // 2, (by1 + by2) // 2), callout_clean, font=font_callout, fill=(40, 45, 55), anchor="mm")
 
     canvas_np = np.array(canvas, dtype=np.uint8)
 
-    # 2. Multiply-Blend Sketch into Center
-    sketch_img = Image.open(sketch_path).convert("L")
-    target_sketch_size = 920
-    sketch_img = sketch_img.resize((target_sketch_size, target_sketch_size), Image.Resampling.LANCZOS)
-    sketch_np = np.array(sketch_img, dtype=np.float32) / 255.0
+    # 2. Extract Sketch Stroke Reveal Map & Pen Tip Path
+    target_sketch_size = 820
+    sketch_roi, reveal_map, stroke_path = _extract_stroke_reveal_map(sketch_path, target_size=target_sketch_size)
 
-    sketch_scene = canvas_np.copy()
+    # Position sketch in upper-center region
     sy1, sy2 = 420, 420 + target_sketch_size
     sx1, sx2 = (width - target_sketch_size) // 2, (width - target_sketch_size) // 2 + target_sketch_size
 
+    # Complete finished sketch scene
+    sketch_scene = canvas_np.copy()
     roi = sketch_scene[sy1:sy2, sx1:sx2].astype(np.float32)
-    blended_roi = roi * sketch_np[:, :, None]
+    blended_roi = roi * sketch_roi[:, :, None]
     sketch_scene[sy1:sy2, sx1:sx2] = np.clip(blended_roi, 0, 255).astype(np.uint8)
 
-    # 3. Stream frames to FFmpeg with progressive ~2.2s hand-drawing reveal
+    # 3. Ensure Pen Sprite
+    pen_sprite_path = _ensure_pen_sprite()
+    pen_img = Image.open(pen_sprite_path).convert("RGBA")
+    pen_np = np.array(pen_img, dtype=np.uint8)
+    pen_w, pen_h = pen_img.size
+    pen_tip_x, pen_tip_y = 20, 140
+
+    # 4. Stream progressive frames to FFmpeg
     fps = 30
     total_frames = max(int(duration_sec * fps), 90)
-    reveal_frames = min(int(2.2 * fps), total_frames - 15)
-
-    yy, xx = np.mgrid[0:target_sketch_size, 0:target_sketch_size]
-    reveal_ramp = (0.4 * (xx / float(target_sketch_size)) + 0.6 * (yy / float(target_sketch_size))).astype(np.float32)
+    # Strokes drawn over first 60% of scene duration, holding finished visual for remaining 40%
+    reveal_frames = min(int(0.60 * total_frames), total_frames - 25)
 
     ffmpeg_proc = subprocess.Popen([
         "ffmpeg", "-y",
@@ -1194,16 +1604,46 @@ def _generate_whiteboard_scene_clip(
 
     raw_canvas_roi = canvas_np[sy1:sy2, sx1:sx2]
     full_sketch_roi = sketch_scene[sy1:sy2, sx1:sx2]
+    total_strokes = len(stroke_path)
 
     for frame_idx in range(total_frames):
         if frame_idx < reveal_frames:
             progress = (frame_idx + 1) / float(reveal_frames)
-            mask = (reveal_ramp <= progress)[:, :, None]
+            mask = (reveal_map <= progress)[:, :, None]
             revealed_roi = np.where(mask, full_sketch_roi, raw_canvas_roi)
+
             current_frame = canvas_np.copy()
             current_frame[sy1:sy2, sx1:sx2] = revealed_roi
+
+            # Overlay Pen Sprite tracking the active drawing point
+            active_idx = min(int(progress * (total_strokes - 1)), total_strokes - 1)
+            tx, ty = stroke_path[active_idx]
+            tip_world_x = sx1 + tx
+            tip_world_y = sy1 + ty
+
+            bx = tip_world_x - pen_tip_x
+            by = tip_world_y - pen_tip_y
+
+            cx1 = max(0, bx)
+            cy1 = max(0, by)
+            cx2 = min(width, bx + pen_w)
+            cy2 = min(height, by + pen_h)
+
+            px1 = cx1 - bx
+            py1 = cy1 - by
+            px2 = px1 + (cx2 - cx1)
+            py2 = py1 + (cy2 - cy1)
+
+            if cx2 > cx1 and cy2 > cy1:
+                sprite_crop = pen_np[py1:py2, px1:px2]
+                alpha = sprite_crop[:, :, 3:4].astype(np.float32) / 255.0
+                rgb = sprite_crop[:, :, :3].astype(np.float32)
+                bg = current_frame[cy1:cy2, cx1:cx2].astype(np.float32)
+                current_frame[cy1:cy2, cx1:cx2] = (rgb * alpha + bg * (1.0 - alpha)).astype(np.uint8)
+
             ffmpeg_proc.stdin.write(current_frame.tobytes())
         else:
+            # Hold finished sketch cleanly without pen sprite
             ffmpeg_proc.stdin.write(sketch_scene.tobytes())
 
     ffmpeg_proc.stdin.close()
@@ -1269,7 +1709,8 @@ def render_video(
     # 3. Assemble Scenes (Stock B-roll or Whiteboard Pencil Sketch)
     license_records = []
     processed_clips = []
-    clip_slice_duration = 3.8
+    # Narrative beat grouping: 6.8s for whiteboard sketch reveals, 3.8s for stock cuts
+    clip_slice_duration = 6.8 if style == "whiteboard" else 3.8
 
     # Calculate exact number of scenes required so video track strictly covers audio_duration + 0.5s
     needed_clips_count = max(math.ceil(target_video_duration / clip_slice_duration), 6)
@@ -1293,12 +1734,20 @@ def render_video(
         query = queries_to_use[idx]
         clip_path = os.path.join(out_dir, f"scene_{idx}.mp4")
         if style == "whiteboard":
+            card = visual_cards[idx % len(visual_cards)] if visual_cards else {}
+            sec_label = card.get("title")
+            call_text = card.get("body")
+            if not sec_label:
+                sec_label, call_text = _derive_section_label(idx, needed_clips_count, niche)
             meta = _generate_whiteboard_scene_clip(
                 query=query,
                 output_clip_path=clip_path,
                 duration_sec=clip_slice_duration,
                 scene_num=idx + 1,
                 category_pill=category_pill,
+                section_label=sec_label,
+                callout_text=call_text,
+                niche=niche,
                 pixabay_key=pixabay_key
             )
         else:

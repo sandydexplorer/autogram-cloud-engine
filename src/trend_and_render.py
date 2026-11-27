@@ -225,10 +225,11 @@ VISUAL & METADATA REQUIREMENTS:
 2. Output a curiosity-driven youtube_title strictly under 60 characters.
 3. Output a 2-3 word category_pill badge in ALL CAPS (e.g. "DIY TECH", "HAIR & SKIN", "TAX SAVER", "POSTURE FIX", "SIP MATH", "AI SHORTCUT").
 4. Output a 4-6 word key_callout takeaway in ALL CAPS with real numbers/steps (e.g. "SAVE ₹24,000 IN 2026", "3-MIN CHIN TUCK DAILY", "AUTOMATE IN 3 STEPS").
-5. Output cta_keyword: exactly 1 uppercase trigger keyword (e.g. "GUIDE", "RESUME", "PROMPT", "WORKFLOW", "TAX", "STEPS").
-6. Output guide_reply_text: a copy-pasteable reply of 3–5 concise, punchy bullet points or steps for that exact video that can be directly replied to commenters who type the keyword.
-7. Output a high-converting caption with 3 bullet takeaways + Save/Comment CTA.
-8. Output 8-10 specific tiered hashtags (broad + niche + exact topic).
+5. Output visual_cards: a list of 5-8 cards matching narrative beats, each with 'title' (e.g. "MYTH #1", "GROUND TRUTH #1", "STEP #1") and 'body' (a punchy 2-4 word key takeaway).
+6. Output cta_keyword: exactly 1 uppercase trigger keyword (e.g. "GUIDE", "RESUME", "PROMPT", "WORKFLOW", "TAX", "STEPS").
+7. Output guide_reply_text: a copy-pasteable reply of 3–5 concise, punchy bullet points or steps for that exact video that can be directly replied to commenters who type the keyword.
+8. Output a high-converting caption with 3 bullet takeaways + Save/Comment CTA.
+9. Output 8-10 specific tiered hashtags (broad + niche + exact topic).
 
 Return valid JSON strictly matching schema:
 {{
@@ -243,7 +244,13 @@ Return valid JSON strictly matching schema:
   "full_script": "175 to 205 word spoken script timed for 65 to 80 seconds following the format",
   "caption": "• Key takeaway 1\n• Exact mechanism 2\n• Concrete outcome 3\n\nComment GUIDE below and I'll send the complete blueprint!",
   "hashtags": ["#IndianFinance", "#MutualFunds", "#SIPInvesting", "#TaxSaving2026", "#WealthBuilding", "#MoneyHacks", "#ReelsIndia", "#PersonalFinance"],
-  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5", "query 6", "query 7", "query 8", "query 9", "query 10"]
+  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5", "query 6", "query 7", "query 8", "query 9", "query 10"],
+  "visual_cards": [
+    {{"title": "MYTH #1", "body": "Common belief"}},
+    {{"title": "GROUND TRUTH #1", "body": "Real science fact"}},
+    {{"title": "MYTH #2", "body": "Second misconception"}},
+    {{"title": "GROUND TRUTH #2", "body": "Actual mechanism"}}
+  ]
 }}
 """
 
