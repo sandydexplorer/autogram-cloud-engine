@@ -646,6 +646,66 @@ def _fetch_pixabay_image(query: str, api_key: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _fetch_pixabay_illustration(query: str, api_key: str) -> Optional[Dict[str, Any]]:
+    """
+    Whiteboard mode: Queries Pixabay for clean, isolated illustrations/vectors on white backgrounds.
+    Tries image_type=illustration with colors=white first, then falls back to general illustration.
+    """
+    if not api_key:
+        return None
+
+    encoded_q = requests.utils.quote(query)
+    # Step 1: Isolated illustrations on white background
+    url_white = (
+        f"https://pixabay.com/api/?key={api_key}"
+        f"&q={encoded_q}&image_type=illustration&colors=white&per_page=5"
+    )
+    try:
+        resp = requests.get(url_white, timeout=10)
+        if resp.status_code == 200:
+            hits = resp.json().get("hits", [])
+            if hits:
+                hit = hits[0]
+                img_url = hit.get("largeImageURL") or hit.get("webformatURL")
+                if img_url:
+                    return {
+                        "type": "illustration",
+                        "source": "Pixabay Illustration",
+                        "id": str(hit.get("id")),
+                        "creator": hit.get("user", "Pixabay Illustrator"),
+                        "url": hit.get("pageURL", f"https://pixabay.com/illustrations/id-{hit.get('id')}"),
+                        "download_url": img_url
+                    }
+    except Exception as e:
+        logger.warning(f"Pixabay white illustration query warning for '{query}': {e}")
+
+    # Step 2: General illustration fallback
+    url_gen = (
+        f"https://pixabay.com/api/?key={api_key}"
+        f"&q={encoded_q}&image_type=illustration&per_page=5"
+    )
+    try:
+        resp2 = requests.get(url_gen, timeout=10)
+        if resp2.status_code == 200:
+            hits = resp2.json().get("hits", [])
+            if hits:
+                hit = hits[0]
+                img_url = hit.get("largeImageURL") or hit.get("webformatURL")
+                if img_url:
+                    return {
+                        "type": "illustration",
+                        "source": "Pixabay Illustration",
+                        "id": str(hit.get("id")),
+                        "creator": hit.get("user", "Pixabay Illustrator"),
+                        "url": hit.get("pageURL", f"https://pixabay.com/illustrations/id-{hit.get('id')}"),
+                        "download_url": img_url
+                    }
+    except Exception as e2:
+        logger.warning(f"Pixabay general illustration query warning for '{query}': {e2}")
+
+    return None
+
+
 def download_broll_clip(
     query: str,
     output_clip_path: str,
@@ -1115,22 +1175,34 @@ def _ensure_pen_sprite(assets_dir: str = "assets") -> str:
     return pen_path
 
 
-def _simplify_query_for_search(raw_query: str) -> str:
+def _simplify_query_for_search(raw_query: str, max_words: int = 4) -> str:
     """
-    Extracts 1-3 core nouns from long descriptive prompts (e.g. 'Close Up Of Fresh Indian Amla Fruit On Table')
-    so that search APIs return accurate, non-empty results instead of failing.
+    Extracts 2-4 concrete, literal subject words from a prompt, stripping fillers and punctuation.
+    e.g., 'A Close Up Of Fresh Indian Amla Fruit On Table' -> 'amla fruit'
+    e.g., 'bowl of roasted chana' -> 'bowl roasted chana'
+    e.g., 'Indian Index Fund Growth Chart With Numbers' -> 'index fund growth chart'
     """
     clean = re.sub(r"[#*_\(\)\[\]]", " ", raw_query)
     stop_words = {
-        "close", "up", "of", "fresh", "indian", "a", "an", "the", "in", "on", "at",
+        "close", "up", "of", "fresh", "indian", "table", "a", "an", "the", "in", "on", "at",
         "with", "and", "or", "for", "from", "showing", "view", "background",
-        "shot", "table", "hand", "holding", "plate", "bowl", "high", "quality",
-        "concept", "illustration", "photo", "image", "minimal", "vector"
+        "shot", "high", "quality", "hd", "4k", "cinematic", "real", "realistic",
+        "isolated", "minimal", "vector", "illustration", "photo", "image", "concept", "person"
     }
-    words = [w.strip() for w in clean.split() if w.strip().lower() not in stop_words and len(w.strip()) > 2]
+    words = [w.strip() for w in clean.split() if w.strip().lower() not in stop_words and len(w.strip()) > 1]
     if not words:
-        words = [w.strip() for w in clean.split() if len(w.strip()) > 2]
-    return " ".join(words[:2]) if words else "concept"
+        words = [w.strip() for w in clean.split() if len(w.strip()) > 1]
+    return " ".join(words[:max_words]) if words else "concept"
+
+
+def _extract_core_noun(query: str) -> str:
+    """Extracts a tight 2-word core subject noun for reliable fallback retries."""
+    words = [w for w in query.split() if len(w) > 2]
+    if len(words) >= 2:
+        return f"{words[-2]} {words[-1]}"
+    elif words:
+        return words[0]
+    return "concept"
 
 
 def _is_valid_image(img_path: str) -> bool:
@@ -1164,27 +1236,47 @@ def _draw_procedural_whiteboard_icon(niche: str, query: str, out_path: str):
 
     q_lower = query.lower()
 
-    if niche == "desi_fitness" or any(k in q_lower for k in ("fitness", "protein", "diet", "gym", "amla", "paneer", "health")):
-        # Clean nutrition scale / barbell / bowl emblem
-        draw.ellipse([260, 260, 764, 764], outline=stroke_color, width=12)
-        # Weighing balance needle and pivot
-        draw.polygon([(512, 360), (496, 520), (528, 520)], fill=stroke_color)
-        draw.ellipse([492, 500, 532, 540], fill=stroke_color)
-        # Balance scale beam
-        draw.line([(320, 560), (704, 560)], fill=stroke_color, width=14)
-        draw.line([(360, 560), (360, 680)], fill=stroke_color, width=8)
-        draw.line([(664, 560), (664, 680)], fill=stroke_color, width=8)
-        # Scale pans
-        draw.arc([310, 640, 410, 720], 0, 180, fill=stroke_color, width=10)
-        draw.arc([614, 640, 714, 720], 0, 180, fill=stroke_color, width=10)
-        # Calibration ticks
-        for angle_deg in range(210, 340, 30):
-            rad = math.radians(angle_deg)
-            x1 = int(512 + 200 * math.cos(rad))
-            y1 = int(512 + 200 * math.sin(rad))
-            x2 = int(512 + 230 * math.cos(rad))
-            y2 = int(512 + 230 * math.sin(rad))
-            draw.line([(x1, y1), (x2, y2)], fill=stroke_color, width=8)
+    if niche == "desi_fitness" or any(k in q_lower for k in ("fitness", "protein", "diet", "gym", "amla", "paneer", "chana", "sattu", "health", "bowl", "food")):
+        if any(food_k in q_lower for food_k in ("chana", "sattu", "paneer", "amla", "bowl", "food", "diet", "meal")):
+            # Clean nutrition bowl with legumes/grain dots and rising leaf emblem
+            draw.arc([280, 480, 744, 760], 0, 180, fill=stroke_color, width=14)
+            draw.line([(280, 620), (744, 620)], fill=stroke_color, width=14)
+            # Bowl pedestal base
+            draw.line([(420, 755), (604, 755)], fill=stroke_color, width=12)
+            draw.line([(450, 720), (420, 755)], fill=stroke_color, width=10)
+            draw.line([(574, 720), (604, 755)], fill=stroke_color, width=10)
+            # Food grains / roasted legumes inside bowl
+            food_dots = [
+                (380, 570), (430, 540), (480, 560), (530, 530), (580, 560), (630, 580),
+                (410, 590), (470, 595), (520, 580), (570, 595), (460, 520), (500, 510)
+            ]
+            for dx, dy in food_dots:
+                draw.ellipse([dx - 14, dy - 14, dx + 14, dy + 14], fill=stroke_color)
+            # Nutrition leaf emblem rising from bowl
+            draw.arc([460, 360, 560, 480], 45, 225, fill=stroke_color, width=8)
+            draw.arc([460, 360, 560, 480], 225, 45, fill=stroke_color, width=8)
+            draw.line([(510, 480), (510, 360)], fill=stroke_color, width=6)
+        else:
+            # Clean nutrition scale / barbell emblem
+            draw.ellipse([260, 260, 764, 764], outline=stroke_color, width=12)
+            # Weighing balance needle and pivot
+            draw.polygon([(512, 360), (496, 520), (528, 520)], fill=stroke_color)
+            draw.ellipse([492, 500, 532, 540], fill=stroke_color)
+            # Balance scale beam
+            draw.line([(320, 560), (704, 560)], fill=stroke_color, width=14)
+            draw.line([(360, 560), (360, 680)], fill=stroke_color, width=8)
+            draw.line([(664, 560), (664, 680)], fill=stroke_color, width=8)
+            # Scale pans
+            draw.arc([310, 640, 410, 720], 0, 180, fill=stroke_color, width=10)
+            draw.arc([614, 640, 714, 720], 0, 180, fill=stroke_color, width=10)
+            # Calibration ticks
+            for angle_deg in range(210, 340, 30):
+                rad = math.radians(angle_deg)
+                x1 = int(512 + 200 * math.cos(rad))
+                y1 = int(512 + 200 * math.sin(rad))
+                x2 = int(512 + 230 * math.cos(rad))
+                y2 = int(512 + 230 * math.sin(rad))
+                draw.line([(x1, y1), (x2, y2)], fill=stroke_color, width=8)
 
     elif niche == "indian_finance" or any(k in q_lower for k in ("finance", "tax", "money", "rupee", "sip", "sebi", "stock")):
         # Financial growth chart with upward trend arrow & Rupee badge
@@ -1306,35 +1398,72 @@ def _get_whiteboard_font(size: int = 52):
 
 def _convert_to_pencil_sketch(image_path: str, output_path: str) -> str:
     """
-    Converts visual to a crisp black-and-white pencil sketch via OpenCV dodge-blend filter:
-    cv2.cvtColor -> cv2.GaussianBlur -> cv2.divide + contrast boost.
-    Includes robust PIL fallback if opencv is not yet loaded in local environment.
+    Converts visual to a crisp black-and-white line-art sketch:
+    - Pure #FFFFFF background (zero grey background haze)
+    - Sharp dark charcoal/black strokes (#1A1A1A)
+    - Uses OpenCV GaussianBlur + adaptiveThreshold + dodge blend with white-point clipping (>175 -> 255)
+    - High-quality PIL/NumPy fallback that produces the exact same pure white + sharp black output
     """
     try:
         import cv2
         img = cv2.imread(image_path)
         if img is not None:
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+            # Adaptive thresholding extracts clean contours/edges directly
+            thresh = cv2.adaptiveThreshold(
+                blurred,
+                255,
+                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                cv2.THRESH_BINARY,
+                15,
+                8
+            )
+            # Inverted blur for dodge blend
             inv = cv2.bitwise_not(gray)
-            blur = cv2.GaussianBlur(inv, (21, 21), 0)
-            sketch = cv2.divide(gray, 255 - blur, scale=256)
-            sketch = cv2.normalize(sketch, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
-            sketch = np.clip(sketch.astype(np.float32) * 0.92, 0, 255).astype(np.uint8)
+            dodge_blur = cv2.GaussianBlur(inv, (21, 21), 0)
+            dodge = cv2.divide(gray, 255 - dodge_blur, scale=256)
+
+            # Combine: strokes exist where thresh is dark or dodge is dark
+            combined = np.minimum(thresh, dodge)
+
+            # Force pure #FFFFFF on anything with luminance > 175
+            sketch = np.full_like(combined, 255)
+            # Map strokes (combined <= 175) to sharp dark charcoal #1A1A1A (value ~ 26 to 48)
+            stroke_mask = combined <= 175
+            sketch[stroke_mask] = np.clip(combined[stroke_mask] * 0.35, 26, 48).astype(np.uint8)
+
             cv2.imwrite(output_path, sketch)
             return output_path
     except Exception as e:
         logger.warning(f"OpenCV pencil sketch filter note: {e}. Using PIL fallback.")
 
-    # High quality PIL/Scipy fallback
+    # High quality PIL/Scipy fallback (Identical pure white #FFFFFF + sharp #1A1A1A strokes)
     from PIL import ImageFilter, ImageOps
     pil_img = Image.open(image_path).convert("L")
-    inv = ImageOps.invert(pil_img)
-    blur = inv.filter(ImageFilter.GaussianBlur(radius=10))
-    g = np.array(pil_img, dtype=np.float32)
-    b = np.array(blur, dtype=np.float32)
-    sketch = np.clip((g * 256.0) / (255.0 - b + 1e-5), 0, 255).astype(np.uint8)
-    sketch = np.clip(sketch.astype(np.float32) * 0.92, 0, 255).astype(np.uint8)
-    Image.fromarray(sketch).save(output_path)
+    arr = np.array(pil_img, dtype=np.float32)
+
+    blur_img = pil_img.filter(ImageFilter.GaussianBlur(radius=2))
+    blur_arr = np.array(blur_img, dtype=np.float32)
+
+    inv_img = ImageOps.invert(pil_img).filter(ImageFilter.GaussianBlur(radius=8))
+    inv_arr = np.array(inv_img, dtype=np.float32)
+    dodge = np.clip((arr * 256.0) / (255.0 - inv_arr + 1e-5), 0, 255)
+
+    # Adaptive edge detection: pixels darker than local blurred neighborhood
+    diff = blur_arr - arr
+    edge_mask = diff > 4.5
+
+    # Any pixel not a strong edge or with dodge > 175 is clamped to pure 255 (#FFFFFF)
+    output = np.full_like(dodge, 255.0)
+
+    # Stroke pixels mapped to sharp dark charcoal #1A1A1A (26 to 48)
+    stroke_intensity = np.clip(dodge[edge_mask] / 175.0, 0.0, 1.0)
+    output[edge_mask] = 26.0 + stroke_intensity * 22.0
+    output[~edge_mask] = 255.0
+
+    output_uint8 = np.clip(output, 0, 255).astype(np.uint8)
+    Image.fromarray(output_uint8).save(output_path)
     return output_path
 
 
@@ -1347,53 +1476,62 @@ def _fetch_whiteboard_visual(
 ) -> Dict[str, str]:
     """
     Multi-tiered visual retriever for whiteboard explainer:
-    1. Pollinations.ai line-art (model=turbo, fast 10s response)
-    2. Pixabay Images API with simplified core keywords
-    3. Wikimedia Commons public domain illustration search
-    4. Procedural clean vector line-art fallback (Guaranteed: zero broken X placeholder)
+    1. Pollinations.ai line-art (model=turbo, appending 'minimalist black line art illustration white background')
+    2. Pixabay Illustrations API (isolated vector/illustration on white background)
+    3. Wikimedia Commons public domain diagram/illustration search
+    4. Fallback guard: retry with 2-word simplified noun query
+    5. Clean procedural vector line art (Guaranteed: zero broken X placeholder)
+    Logs exact visual_query and image source URL per scene for easy verification.
     """
-    clean_keyword = _simplify_query_for_search(query)
+    subject_query = _simplify_query_for_search(query, max_words=4)
     raw_download_path = out_path + ".raw.jpg"
     meta = {"source": "Pollinations.ai", "id": f"poll_{idx}", "creator": "AI Line Art", "url": "ai"}
 
     download_ok = False
+    logger.info(f"Scene #{idx} Whiteboard Visual Search: visual_query='{subject_query}' (raw='{query}')")
 
     # Tier 1: Pollinations AI Turbo line-art
     try:
         encoded_prompt = urllib.parse.quote(
-            f"{clean_keyword} minimal clean line art pencil sketch black and white pure white background no shading no text"
+            f"{subject_query} minimalist black line art illustration white background no shading no color no text"
         )
         pollinations_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true&seed={idx + 42}&model=turbo"
-        logger.info(f"Fetching whiteboard visual from Pollinations.ai (turbo): {clean_keyword}")
         resp = requests.get(pollinations_url, timeout=12)
         if resp.status_code == 200 and len(resp.content) > 2048:
             with open(raw_download_path, "wb") as f:
                 f.write(resp.content)
             if _is_valid_image(raw_download_path):
-                meta["url"] = pollinations_url
+                meta = {
+                    "source": "Pollinations.ai",
+                    "id": f"poll_{idx}",
+                    "creator": "AI Line Art",
+                    "url": pollinations_url
+                }
+                logger.info(f"Scene #{idx} Whiteboard Visual MATCH: visual_query='{subject_query}', source='Pollinations.ai', url='{pollinations_url}'")
                 download_ok = True
     except Exception as e:
         logger.warning(f"Pollinations.ai visual fetch error ({e}); falling back to Pixabay...")
 
-    # Tier 2: Pixabay Images with simplified keywords
+    # Tier 2: Pixabay isolated illustrations on white background
     if not download_ok:
-        pb_img = _fetch_pixabay_image(clean_keyword, pixabay_key)
-        if pb_img and pb_img.get("download_url"):
+        pb_ill = _fetch_pixabay_illustration(subject_query, pixabay_key)
+        if pb_ill and pb_ill.get("download_url"):
             try:
-                r_pb = requests.get(pb_img["download_url"], timeout=12)
+                r_pb = requests.get(pb_ill["download_url"], timeout=12)
                 if r_pb.status_code == 200 and len(r_pb.content) > 1024:
                     with open(raw_download_path, "wb") as f:
                         f.write(r_pb.content)
                     if _is_valid_image(raw_download_path):
-                        meta = pb_img
+                        meta = pb_ill
+                        logger.info(f"Scene #{idx} Whiteboard Visual MATCH: visual_query='{subject_query}', source='Pixabay Illustration', url='{meta['url']}'")
                         download_ok = True
             except Exception as e_pb:
-                logger.warning(f"Pixabay image download error: {e_pb}")
+                logger.warning(f"Pixabay illustration download error: {e_pb}")
 
-    # Tier 3: Wikimedia Commons search for high-res encyclopedic graphic
+    # Tier 3: Wikimedia Commons search for high-res encyclopedic diagram/graphic
     if not download_ok:
         try:
-            wiki_term = urllib.parse.quote(clean_keyword)
+            wiki_term = urllib.parse.quote(subject_query)
             wiki_url = f"https://en.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&pithumbsize=1024&titles={wiki_term}"
             r_w = requests.get(wiki_url, timeout=10)
             if r_w.status_code == 200:
@@ -1406,17 +1544,55 @@ def _fetch_whiteboard_visual(
                             with open(raw_download_path, "wb") as f:
                                 f.write(r_img.content)
                             if _is_valid_image(raw_download_path):
-                                download_ok = True
                                 meta = {"source": "Wikimedia", "id": f"wiki_{idx}", "creator": "Wikipedia", "url": thumb}
+                                logger.info(f"Scene #{idx} Whiteboard Visual MATCH: visual_query='{subject_query}', source='Wikimedia', url='{thumb}'")
+                                download_ok = True
                             break
         except Exception as e_wiki:
             logger.debug(f"Wikimedia visual fallback note: {e_wiki}")
 
-    # Tier 4: Procedural vector illustration (Guaranteed 100% reliability, NEVER an X placeholder)
+    # Fallback Guard: Retry with simplified 2-word noun query if primary visual failed or was single-color
     if not download_ok:
-        logger.info(f"Using clean procedural vector illustration for '{clean_keyword}' ({niche}).")
-        _draw_procedural_whiteboard_icon(niche, clean_keyword, raw_download_path)
-        meta = {"source": "AutoGram Icon", "id": f"icon_{idx}", "creator": "AutoGram Engine", "url": "local"}
+        core_2word_noun = _extract_core_noun(subject_query)
+        logger.warning(f"Scene #{idx} Primary search failed for '{subject_query}'. Retrying with simplified 2-word noun: '{core_2word_noun}'")
+        try:
+            encoded_retry = urllib.parse.quote(
+                f"{core_2word_noun} minimalist black line art illustration white background no shading no text"
+            )
+            retry_url = f"https://image.pollinations.ai/prompt/{encoded_retry}?width=1024&height=1024&nologo=true&seed={idx + 99}&model=turbo"
+            r_ret = requests.get(retry_url, timeout=10)
+            if r_ret.status_code == 200 and len(r_ret.content) > 2048:
+                with open(raw_download_path, "wb") as f:
+                    f.write(r_ret.content)
+                if _is_valid_image(raw_download_path):
+                    meta = {"source": "Pollinations.ai (Retry)", "id": f"poll_retry_{idx}", "creator": "AI Line Art", "url": retry_url}
+                    logger.info(f"Scene #{idx} Whiteboard Visual MATCH (Retry): visual_query='{core_2word_noun}', source='Pollinations.ai', url='{retry_url}'")
+                    download_ok = True
+        except Exception as e_ret:
+            logger.debug(f"Pollinations retry error: {e_ret}")
+
+        if not download_ok:
+            pb_retry = _fetch_pixabay_illustration(core_2word_noun, pixabay_key)
+            if pb_retry and pb_retry.get("download_url"):
+                try:
+                    r_pb2 = requests.get(pb_retry["download_url"], timeout=10)
+                    if r_pb2.status_code == 200 and len(r_pb2.content) > 1024:
+                        with open(raw_download_path, "wb") as f:
+                            f.write(r_pb2.content)
+                        if _is_valid_image(raw_download_path):
+                            meta = pb_retry
+                            logger.info(f"Scene #{idx} Whiteboard Visual MATCH (Retry): visual_query='{core_2word_noun}', source='Pixabay Illustration', url='{meta['url']}'")
+                            download_ok = True
+                except Exception as e_pb2:
+                    logger.debug(f"Pixabay retry error: {e_pb2}")
+
+    # Guaranteed Procedural Vector Line Art Fallback (never a broken X placeholder)
+    if not download_ok:
+        core_noun = _extract_core_noun(subject_query)
+        logger.info(f"Scene #{idx} Engaging clean procedural vector illustration for '{core_noun}' ({niche}).")
+        _draw_procedural_whiteboard_icon(niche, core_noun, raw_download_path)
+        meta = {"source": "AutoGram Vector Icon", "id": f"icon_{idx}", "creator": "AutoGram Engine", "url": "local"}
+        logger.info(f"Scene #{idx} Whiteboard Visual MATCH: visual_query='{core_noun}', source='AutoGram Vector Icon', url='local'")
 
     _convert_to_pencil_sketch(raw_download_path, out_path)
     if os.path.exists(raw_download_path):

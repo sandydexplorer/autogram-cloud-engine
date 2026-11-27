@@ -216,12 +216,17 @@ MANDATORY 2026 SAFEGUARDS:
 3. No Fake Personas: Do NOT claim to be a doctor, certified nutritionist, CA, or SEBI advisor. Frame as practical concepts, public figures, or daily life comparisons.
 
 MANDATORY SCRIPT LENGTH & TIMING (STRICT 65–80 SECONDS):
-- Word Count: EXACTLY 175 to 205 words spoken naturally at +8% pace (strictly under 90 seconds for vertical Reels and YouTube Shorts).
+- Word Count: EXACTLY 175 to 205 words spoken naturally at conversational pace (strictly under 90 seconds for vertical Reels and YouTube Shorts).
 - Do NOT output short 40-second scripts. Pack rich, actionable, high-signal information without filler.
-- Scene Visual Queries: Output EXACTLY 9 to 11 distinct, descriptive visual search queries (broll_queries) matching script beats and numbered points.
+
+STRICT CONTEXT-MATCHED VISUAL SUBJECT QUERIES (broll_queries):
+- Output EXACTLY 9 to 11 concrete, literal 2-to-4 word physical visual subjects directly tied to each beat's exact topic.
+- EXAMPLES: "bowl of roasted chana", "index fund growth chart", "python automation workflow", "dumbbell workout bench", "paneer protein cubes", "measuring tape waist", "calculator rupee cash", "smart posture stretch".
+- NEVER output abstract long sentences (e.g. NEVER "Close Up Of Fresh Indian Amla Fruit On Table" or "Person thinking about investments in modern office").
+- NEVER use generic filler words like "close up", "fresh", "indian", "table", "showing", "view". Name the isolated physical subject clearly.
 
 VISUAL & METADATA REQUIREMENTS:
-1. Output exactly 9-11 distinct visual search queries (broll_queries) matching script beats (NO brand logos, NO celebrities, NO identifiable people; prefer vertical-friendly actions).
+1. Output exactly 9-11 concrete, literal 2-4 word visual subject queries (broll_queries) matching script beats (NO brand logos, NO celebrities, NO identifiable people; isolated central subjects).
 2. Output a curiosity-driven youtube_title strictly under 60 characters.
 3. Output a 2-3 word category_pill badge in ALL CAPS (e.g. "DIY TECH", "HAIR & SKIN", "TAX SAVER", "POSTURE FIX", "SIP MATH", "AI SHORTCUT").
 4. Output a 4-6 word key_callout takeaway in ALL CAPS with real numbers/steps (e.g. "SAVE ₹24,000 IN 2026", "3-MIN CHIN TUCK DAILY", "AUTOMATE IN 3 STEPS").
@@ -244,7 +249,7 @@ Return valid JSON strictly matching schema:
   "full_script": "175 to 205 word spoken script timed for 65 to 80 seconds following the format",
   "caption": "• Key takeaway 1\n• Exact mechanism 2\n• Concrete outcome 3\n\nComment GUIDE below and I'll send the complete blueprint!",
   "hashtags": ["#IndianFinance", "#MutualFunds", "#SIPInvesting", "#TaxSaving2026", "#WealthBuilding", "#MoneyHacks", "#ReelsIndia", "#PersonalFinance"],
-  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5", "query 6", "query 7", "query 8", "query 9", "query 10"],
+  "broll_queries": ["bowl of roasted chana", "paneer protein cubes", "dumbbell weight lift", "measuring tape waist", "boiled eggs plate", "greek yogurt bowl", "running shoes track", "water bottle hydration", "protein shake shaker"],
   "visual_cards": [
     {{"title": "MYTH #1", "body": "Common belief"}},
     {{"title": "GROUND TRUTH #1", "body": "Real science fact"}},
@@ -549,11 +554,26 @@ def main():
     caption_text = script_data.get("caption", "")
     raw_tags = script_data.get("hashtags", ["#Shorts", "#ReelsIndia"])
     hashtags_str = " ".join([t if t.startswith("#") else f"#{t}" for t in raw_tags])
-    broll_queries = script_data.get("broll_queries", [
-        "indian professional smiling portrait", "calculator money numbers office",
-        "stock market chart trading", "indian business laptop",
-        "smartphone app mobile banking", "rupee money counting"
-    ])
+    default_niche_subjects = {
+        "desi_fitness": [
+            "bowl of roasted chana", "paneer protein cubes", "dumbbell workout bench",
+            "measuring tape waist", "boiled eggs plate", "greek yogurt bowl",
+            "running shoes track", "water bottle hydration", "protein shake shaker"
+        ],
+        "indian_finance": [
+            "index fund growth chart", "calculator rupee cash", "mutual fund portfolio",
+            "tax filing document", "gold bullion investment", "compounding math graph",
+            "bank interest savings", "smartphone investing app"
+        ],
+        "ai_workflows": [
+            "python automation workflow", "code terminal screen", "data pipeline diagram",
+            "cloud server technology", "robot process automation", "workflow webhook trigger",
+            "api architecture chart", "deep learning neural net"
+        ]
+    }
+    broll_queries = script_data.get("broll_queries", default_niche_subjects.get(niche, [
+        "isolated educational subject", "growth progress chart", "workflow blueprint diagram"
+    ]))
     visual_cards = script_data.get("visual_cards", [{"title": "KEY POINT", "body": "Practical daily takeaway"}])
 
     job_id = f"{niche}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
