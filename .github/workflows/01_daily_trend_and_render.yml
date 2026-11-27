@@ -2,12 +2,22 @@ name: 01 Daily Trend Scout & Video Render
 
 on:
   schedule:
-    # 06:45 AM IST (01:15 UTC) -> desi_fitness (ready before 7:30 AM peak)
-    - cron: '15 1 * * *'
-    # 12:15 PM IST (06:45 UTC) -> ai_workflows (ready before 1:00 PM lunch peak)
-    - cron: '45 6 * * *'
-    # 06:45 PM IST (13:15 UTC) -> indian_finance (ready before 7:30 PM evening peak)
-    - cron: '15 13 * * *'
+    # Morning Stock (3): 06:30 AM, 07:00 AM, 07:30 AM IST
+    - cron: '0 1 * * *'    # 01:00 UTC -> desi_fitness (stock)
+    - cron: '30 1 * * *'   # 01:30 UTC -> indian_finance (stock)
+    - cron: '0 2 * * *'    # 02:00 UTC -> ai_workflows (stock)
+    # Midday Whiteboard Sketch (3): 11:30 AM, 12:00 PM, 12:30 PM IST (1 per niche)
+    - cron: '0 6 * * *'    # 06:00 UTC -> desi_fitness (whiteboard)
+    - cron: '30 6 * * *'   # 06:30 UTC -> indian_finance (whiteboard)
+    - cron: '0 7 * * *'    # 07:00 UTC -> ai_workflows (whiteboard)
+    # Evening Stock (3): 05:30 PM, 06:00 PM, 06:30 PM IST
+    - cron: '0 12 * * *'   # 12:00 UTC -> desi_fitness (stock)
+    - cron: '30 12 * * *'  # 12:30 UTC -> indian_finance (stock)
+    - cron: '0 13 * * *'   # 13:00 UTC -> ai_workflows (stock)
+    # Night Stock (3): 08:30 PM, 09:00 PM, 09:30 PM IST
+    - cron: '0 15 * * *'   # 15:00 UTC -> desi_fitness (stock)
+    - cron: '30 15 * * *'  # 15:30 UTC -> indian_finance (stock)
+    - cron: '0 16 * * *'   # 16:00 UTC -> ai_workflows (stock)
   workflow_dispatch:
     inputs:
       niche:
@@ -19,6 +29,14 @@ on:
           - indian_finance
           - ai_workflows
           - desi_fitness
+      visual_style:
+        description: 'Visual Presentation Style'
+        required: false
+        default: 'stock'
+        type: choice
+        options:
+          - stock
+          - whiteboard
 
 jobs:
   trend_scout_and_render:
@@ -67,29 +85,58 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             SELECTED_NICHE="${{ github.event.inputs.niche }}"
+            SELECTED_STYLE="${{ github.event.inputs.visual_style || 'stock' }}"
           else
-            UTC_HOUR=$(date -u +%H)
-            if [ "$UTC_HOUR" = "01" ] || [ "$UTC_HOUR" = "1" ]; then
+            UTC_H=$(date -u +%H | sed 's/^0*//')
+            UTC_M=$(date -u +%M | sed 's/^0*//')
+            [ -z "$UTC_H" ] && UTC_H=0
+            [ -z "$UTC_M" ] && UTC_M=0
+            TOTAL_MIN=$(( UTC_H * 60 + UTC_M ))
+
+            if [ "$TOTAL_MIN" -ge 45 ] && [ "$TOTAL_MIN" -le 74 ]; then
               SELECTED_NICHE="desi_fitness"
-            elif [ "$UTC_HOUR" = "06" ] || [ "$UTC_HOUR" = "6" ]; then
-              SELECTED_NICHE="ai_workflows"
-            elif [ "$UTC_HOUR" = "13" ]; then
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 75 ] && [ "$TOTAL_MIN" -le 104 ]; then
               SELECTED_NICHE="indian_finance"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 105 ] && [ "$TOTAL_MIN" -le 145 ]; then
+              SELECTED_NICHE="ai_workflows"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 345 ] && [ "$TOTAL_MIN" -le 374 ]; then
+              SELECTED_NICHE="desi_fitness"
+              SELECTED_STYLE="whiteboard"
+            elif [ "$TOTAL_MIN" -ge 375 ] && [ "$TOTAL_MIN" -le 404 ]; then
+              SELECTED_NICHE="indian_finance"
+              SELECTED_STYLE="whiteboard"
+            elif [ "$TOTAL_MIN" -ge 405 ] && [ "$TOTAL_MIN" -le 445 ]; then
+              SELECTED_NICHE="ai_workflows"
+              SELECTED_STYLE="whiteboard"
+            elif [ "$TOTAL_MIN" -ge 705 ] && [ "$TOTAL_MIN" -le 734 ]; then
+              SELECTED_NICHE="desi_fitness"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 735 ] && [ "$TOTAL_MIN" -le 764 ]; then
+              SELECTED_NICHE="indian_finance"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 765 ] && [ "$TOTAL_MIN" -le 805 ]; then
+              SELECTED_NICHE="ai_workflows"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 885 ] && [ "$TOTAL_MIN" -le 914 ]; then
+              SELECTED_NICHE="desi_fitness"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 915 ] && [ "$TOTAL_MIN" -le 944 ]; then
+              SELECTED_NICHE="indian_finance"
+              SELECTED_STYLE="stock"
+            elif [ "$TOTAL_MIN" -ge 945 ] && [ "$TOTAL_MIN" -le 995 ]; then
+              SELECTED_NICHE="ai_workflows"
+              SELECTED_STYLE="stock"
             else
-              # Fallback if cron has slight timing jitter
-              UTC_MIN=$(date -u +%M)
-              if [ "$UTC_MIN" -ge 40 ]; then
-                SELECTED_NICHE="ai_workflows"
-              elif [ "$UTC_MIN" -ge 20 ]; then
-                SELECTED_NICHE="indian_finance"
-              else
-                SELECTED_NICHE="desi_fitness"
-              fi
+              SELECTED_NICHE="indian_finance"
+              SELECTED_STYLE="stock"
             fi
           fi
-          echo "Triggering Trend Scout & Render for Niche: $SELECTED_NICHE"
+          echo "Triggering Trend Scout & Render for Niche: $SELECTED_NICHE | Style: $SELECTED_STYLE"
           set -o pipefail
-          python src/trend_and_render.py --niche "$SELECTED_NICHE" 2>&1 | tee /tmp/pipeline.log
+          python src/trend_and_render.py --niche "$SELECTED_NICHE" --style "$SELECTED_STYLE" 2>&1 | tee /tmp/pipeline.log
 
       - name: Failure Doctor Diagnosis
         if: failure()
@@ -112,15 +159,14 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             SELECTED_NICHE="${{ github.event.inputs.niche }}"
           else
-            UTC_HOUR=$(date -u +%H)
-            if [ "$UTC_HOUR" = "01" ] || [ "$UTC_HOUR" = "1" ]; then
+            UTC_H=$(date -u +%H | sed 's/^0*//')
+            [ -z "$UTC_H" ] && UTC_H=0
+            if [ "$UTC_H" -eq 1 ] || [ "$UTC_H" -eq 6 ] || [ "$UTC_H" -eq 12 ] || [ "$UTC_H" -eq 15 ]; then
               SELECTED_NICHE="desi_fitness"
-            elif [ "$UTC_HOUR" = "06" ] || [ "$UTC_HOUR" = "6" ]; then
+            elif [ "$UTC_H" -eq 2 ] || [ "$UTC_H" -eq 7 ] || [ "$UTC_H" -eq 13 ] || [ "$UTC_H" -eq 16 ]; then
               SELECTED_NICHE="ai_workflows"
-            elif [ "$UTC_HOUR" = "13" ]; then
-              SELECTED_NICHE="indian_finance"
             else
-              SELECTED_NICHE="unknown"
+              SELECTED_NICHE="indian_finance"
             fi
           fi
           python src/failure_doctor.py \

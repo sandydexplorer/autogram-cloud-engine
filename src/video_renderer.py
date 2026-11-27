@@ -23,6 +23,9 @@ import logging
 import subprocess
 import re
 import unicodedata
+import tempfile
+import urllib.parse
+import argparse
 from typing import List, Optional, Dict, Any, Tuple
 
 import requests
@@ -35,9 +38,9 @@ if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 VOICE_MAP = {
-    "indian_finance": "en-IN-PrabhatNeural",
-    "ai_workflows": "en-IN-NeerjaNeural",
-    "desi_fitness": "en-IN-PrabhatNeural"
+    "indian_finance": "en-US-AndrewNeural",
+    "ai_workflows": "en-US-AndrewNeural",
+    "desi_fitness": "en-US-AndrewNeural"
 }
 
 NICHE_PALETTES = {
@@ -84,6 +87,7 @@ def get_media_duration(file_path: str) -> float:
 def _sanitize_script_for_tts(text: str) -> str:
     """
     Cleans script text before passing to TTS engines:
+    - Normalizes ellipses (...), em-dashes (—), en-dashes (–) to avoid micro-pauses
     - Converts markdown links [label](url) -> label
     - Strips URLs
     - Strips markdown formatting (*, #, _, ~, `, >)
@@ -93,12 +97,15 @@ def _sanitize_script_for_tts(text: str) -> str:
     if not text:
         return ""
 
-    # Convert markdown links [text](url) -> text first
-    cleaned = re.sub(r"\[([^\]]+)\]\([^\)]*\)", r"\1", text)
-    # Strip standalone URLs
+    # Normalize ellipses and dashes to prevent micro-pauses or breaks in TTS speech
+    cleaned = re.sub(r"\.{2,}", ". ", text)
+    cleaned = cleaned.replace("—", ", ").replace("–", ", ").replace("--", ", ")
+    cleaned = re.sub(r"\[([^\]]+)\]\([^\)]*\)", r"\1", cleaned)
     cleaned = re.sub(r"https?://\S+|www\.\S+", "", cleaned)
-    # Strip markdown syntax characters
     cleaned = re.sub(r"[*#_~`>]", " ", cleaned)
+    cleaned = re.sub(r"[!]{2,}", "!", cleaned)
+    cleaned = re.sub(r"[\?]{2,}", "?", cleaned)
+    cleaned = re.sub(r"[,]{2,}", ",", cleaned)
 
     # Filter characters: retain letters, numbers, punctuation, currency/math symbols, and standard whitespace
     chars = []
@@ -226,9 +233,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str, output_ass_path: str):
     """
-    Synthesizes speech using edge-tts with multi-attempt retry, neural voice rotation,
-    and guaranteed gTTS fallback. Extracts exact word boundary timings to build kinetic
-    2-3 word uppercase ASS captions centered in the vertical safe zone.
+    Synthesizes speech using edge-tts with rate="+8%", multi-attempt retry,
+    en-US crisp neural voice rotation, and guaranteed gTTS fallback.
+    Extracts exact word boundary timings to build kinetic 2-3 word uppercase ASS captions.
     """
     import edge_tts
 
@@ -239,19 +246,20 @@ async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str
     if not clean_text:
         raise ValueError("Cannot synthesize audio: script text is completely empty.")
 
-    # Voice rotation fallback chain
-    candidate_voices = [voice]
-    fallback_voices = ["en-IN-PrabhatNeural", "en-IN-NeerjaNeural", "en-US-AndrewNeural", "en-US-GuyNeural"]
+    # Crisp en-US male neural voice with robust 4-voice fallback chain
+    default_voice = voice or "en-US-AndrewNeural"
+    candidate_voices = [default_voice]
+    fallback_voices = ["en-US-AndrewNeural", "en-US-GuyNeural", "en-US-BrianNeural", "en-US-ChristopherNeural"]
     for fv in fallback_voices:
         if fv not in candidate_voices:
             candidate_voices.append(fv)
 
     edge_tts_success = False
 
-    for attempt, current_voice in enumerate(candidate_voices[:3]):
+    for attempt, current_voice in enumerate(candidate_voices[:4]):
         try:
-            logger.info(f"Synthesizing voiceover via edge-tts (attempt {attempt + 1}/3) with voice '{current_voice}'...")
-            communicate = edge_tts.Communicate(clean_text, current_voice, rate="+2%", pitch="+0Hz")
+            logger.info(f"Synthesizing voiceover via edge-tts (attempt {attempt + 1}/4) with voice '{current_voice}' at rate +8%...")
+            communicate = edge_tts.Communicate(clean_text, current_voice, rate="+8%", pitch="+0Hz")
             word_boundaries = []
 
             with open(output_audio_path, "wb") as audio_file:
@@ -278,14 +286,14 @@ async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str
             else:
                 curr_size = os.path.getsize(output_audio_path) if os.path.exists(output_audio_path) else 0
                 logger.warning(
-                    f"edge-tts attempt {attempt + 1}/3 produced invalid or empty audio "
+                    f"edge-tts attempt {attempt + 1}/4 produced invalid or empty audio "
                     f"({output_audio_path}, size={curr_size})"
                 )
         except Exception as e:
-            logger.warning(f"edge-tts attempt {attempt + 1}/3 with voice '{current_voice}' failed: {e}")
+            logger.warning(f"edge-tts attempt {attempt + 1}/4 with voice '{current_voice}' failed: {e}")
 
-        if attempt < 2:
-            backoff_sec = 2 ** (attempt + 1)  # 2s, 4s
+        if attempt < 3:
+            backoff_sec = 2 ** (attempt + 1)  # 2s, 4s, 8s
             logger.info(f"Retrying edge-tts in {backoff_sec}s with next voice candidate...")
             await asyncio.sleep(backoff_sec)
 
@@ -991,6 +999,222 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(ass_header + "\n".join(events) + "\n")
 
 
+def _get_whiteboard_font(size: int = 52):
+    """Loads Patrick Hand or Caveat handwritten font, with local caching and DejaVu fallback."""
+    tmp_dir = tempfile.gettempdir()
+    font_path = os.path.join(tmp_dir, "PatrickHand-Regular.ttf")
+    if not os.path.exists(font_path):
+        try:
+            url = "https://raw.githubusercontent.com/google/fonts/main/ofl/patrickhand/PatrickHand-Regular.ttf"
+            r = requests.get(url, timeout=5)
+            if r.status_code == 200 and len(r.content) > 1024:
+                with open(font_path, "wb") as f:
+                    f.write(r.content)
+        except Exception as e:
+            logger.warning(f"Could not download PatrickHand font ({e}); falling back to system font.")
+
+    if os.path.exists(font_path):
+        try:
+            return ImageFont.truetype(font_path, size)
+        except Exception:
+            pass
+    return _get_font(size, bold=True)
+
+
+def _convert_to_pencil_sketch(image_path: str, output_path: str) -> str:
+    """
+    Converts visual to a crisp black-and-white pencil sketch via OpenCV dodge-blend filter:
+    cv2.cvtColor -> cv2.GaussianBlur -> cv2.divide + contrast boost.
+    Includes robust PIL fallback if opencv is not yet loaded in local environment.
+    """
+    try:
+        import cv2
+        img = cv2.imread(image_path)
+        if img is not None:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            inv = cv2.bitwise_not(gray)
+            blur = cv2.GaussianBlur(inv, (21, 21), 0)
+            sketch = cv2.divide(gray, 255 - blur, scale=256)
+            sketch = cv2.normalize(sketch, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
+            sketch = np.clip(sketch.astype(np.float32) * 0.92, 0, 255).astype(np.uint8)
+            cv2.imwrite(output_path, sketch)
+            return output_path
+    except Exception as e:
+        logger.warning(f"OpenCV pencil sketch filter note: {e}. Using PIL fallback.")
+
+    # High quality PIL/Scipy fallback
+    from PIL import ImageFilter, ImageOps
+    pil_img = Image.open(image_path).convert("L")
+    inv = ImageOps.invert(pil_img)
+    blur = inv.filter(ImageFilter.GaussianBlur(radius=10))
+    g = np.array(pil_img, dtype=np.float32)
+    b = np.array(blur, dtype=np.float32)
+    sketch = np.clip((g * 256.0) / (255.0 - b + 1e-5), 0, 255).astype(np.uint8)
+    sketch = np.clip(sketch.astype(np.float32) * 0.92, 0, 255).astype(np.uint8)
+    Image.fromarray(sketch).save(output_path)
+    return output_path
+
+
+def _fetch_whiteboard_visual(query: str, out_path: str, idx: int, pixabay_key: str = "") -> Dict[str, str]:
+    """
+    Fetches visual from Pollinations.ai line-art endpoint with Pixabay image fallback,
+    and converts it into a crisp pencil sketch.
+    """
+    clean_query = query.replace("#", "").strip()
+    encoded_prompt = urllib.parse.quote(f"{clean_query} minimalist clean line art pencil sketch black and white pure white background no shading no text")
+    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=1024&nologo=true&seed={idx + 42}&model=flux"
+
+    raw_download_path = out_path + ".raw.jpg"
+    meta = {"source": "Pollinations.ai", "id": f"poll_{idx}", "creator": "AI Line Art", "url": pollinations_url}
+
+    download_ok = False
+    try:
+        logger.info(f"Fetching whiteboard visual from Pollinations.ai: {clean_query}")
+        resp = requests.get(pollinations_url, timeout=12)
+        if resp.status_code == 200 and len(resp.content) > 2048:
+            with open(raw_download_path, "wb") as f:
+                f.write(resp.content)
+            download_ok = True
+    except Exception as e:
+        logger.warning(f"Pollinations.ai visual fetch error ({e}); falling back to Pixabay image...")
+
+    if not download_ok:
+        pb_img = _fetch_pixabay_image(clean_query, pixabay_key)
+        if pb_img and pb_img.get("url"):
+            try:
+                r_pb = requests.get(pb_img["url"], timeout=15)
+                if r_pb.status_code == 200 and len(r_pb.content) > 1024:
+                    with open(raw_download_path, "wb") as f:
+                        f.write(r_pb.content)
+                    meta = pb_img
+                    download_ok = True
+            except Exception as e_pb:
+                logger.warning(f"Pixabay image download error: {e_pb}")
+
+    if not download_ok:
+        # Generate clean line art canvas if both APIs are unreachable
+        blank = Image.new("RGB", (1024, 1024), (255, 255, 255))
+        d = ImageDraw.Draw(blank)
+        d.rectangle([160, 160, 864, 864], outline=(40, 40, 40), width=8)
+        d.line([160, 160, 864, 864], fill=(40, 40, 40), width=6)
+        d.line([160, 864, 864, 160], fill=(40, 40, 40), width=6)
+        blank.save(raw_download_path)
+        meta = {"source": "SyntheticFallback", "id": f"syn_{idx}", "creator": "AutoGram", "url": "local"}
+
+    _convert_to_pencil_sketch(raw_download_path, out_path)
+    if os.path.exists(raw_download_path):
+        os.remove(raw_download_path)
+
+    return meta
+
+
+def _generate_whiteboard_scene_clip(
+    query: str,
+    output_clip_path: str,
+    duration_sec: float,
+    scene_num: int,
+    category_pill: Optional[str] = None,
+    pixabay_key: str = ""
+) -> Dict[str, str]:
+    """
+    Renders vertical 1080x1920 whiteboard explainer scene:
+    - Off-white paper canvas (#FAF9F6)
+    - Scene header + numbered callout (#1, #2, etc.) in handwritten font
+    - Center line-art pencil sketch
+    - Progressive left-to-right / top-to-bottom 'hand-drawing' reveal over ~2.2s, holding for remaining time.
+    """
+    out_dir = os.path.dirname(output_clip_path)
+    sketch_path = os.path.join(out_dir, f"sketch_{scene_num}.png")
+    meta = _fetch_whiteboard_visual(query, sketch_path, scene_num, pixabay_key)
+
+    # 1. Prepare Base Paper Canvas (#FAF9F6)
+    width, height = 1080, 1920
+    canvas = Image.new("RGB", (width, height), (250, 249, 246))
+    draw = ImageDraw.Draw(canvas)
+
+    font_title = _get_whiteboard_font(52)
+    font_badge = _get_whiteboard_font(38)
+
+    # Top Header: Category Pill & Numbered Callout (#1, #2, etc.)
+    callout_str = f"#{scene_num}" if scene_num > 0 else "KEY CONCEPT"
+    badge_text = f"{callout_str} • {category_pill or 'EXPLAINER'}".upper()
+
+    pill_w = len(badge_text) * 22 + 50
+    pill_x1 = (width - pill_w) // 2
+    pill_y1 = 180
+    pill_x2 = pill_x1 + pill_w
+    pill_y2 = pill_y1 + 65
+    draw.rounded_rectangle([pill_x1, pill_y1, pill_x2, pill_y2], radius=16, fill=(240, 238, 233), outline=(60, 64, 72), width=3)
+    draw.text((width // 2, pill_y1 + 32), badge_text, font=font_badge, fill=(45, 55, 72), anchor="mm")
+
+    display_title = query.replace("#", "").strip()
+    if len(display_title) > 36:
+        display_title = display_title[:34] + "..."
+    draw.text((width // 2, 285), display_title.title(), font=font_title, fill=(26, 32, 44), anchor="mm")
+    draw.line([(width // 2) - 160, 325, (width // 2) + 160, 325], fill=(80, 85, 95), width=3)
+
+    canvas_np = np.array(canvas, dtype=np.uint8)
+
+    # 2. Multiply-Blend Sketch into Center
+    sketch_img = Image.open(sketch_path).convert("L")
+    target_sketch_size = 920
+    sketch_img = sketch_img.resize((target_sketch_size, target_sketch_size), Image.Resampling.LANCZOS)
+    sketch_np = np.array(sketch_img, dtype=np.float32) / 255.0
+
+    sketch_scene = canvas_np.copy()
+    sy1, sy2 = 420, 420 + target_sketch_size
+    sx1, sx2 = (width - target_sketch_size) // 2, (width - target_sketch_size) // 2 + target_sketch_size
+
+    roi = sketch_scene[sy1:sy2, sx1:sx2].astype(np.float32)
+    blended_roi = roi * sketch_np[:, :, None]
+    sketch_scene[sy1:sy2, sx1:sx2] = np.clip(blended_roi, 0, 255).astype(np.uint8)
+
+    # 3. Stream frames to FFmpeg with progressive ~2.2s hand-drawing reveal
+    fps = 30
+    total_frames = max(int(duration_sec * fps), 90)
+    reveal_frames = min(int(2.2 * fps), total_frames - 15)
+
+    yy, xx = np.mgrid[0:target_sketch_size, 0:target_sketch_size]
+    reveal_ramp = (0.4 * (xx / float(target_sketch_size)) + 0.6 * (yy / float(target_sketch_size))).astype(np.float32)
+
+    ffmpeg_proc = subprocess.Popen([
+        "ffmpeg", "-y",
+        "-f", "rawvideo",
+        "-vcodec", "rawvideo",
+        "-s", f"{width}x{height}",
+        "-pix_fmt", "rgb24",
+        "-r", str(fps),
+        "-i", "-",
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+        "-preset", "veryfast",
+        "-crf", "22",
+        output_clip_path
+    ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    raw_canvas_roi = canvas_np[sy1:sy2, sx1:sx2]
+    full_sketch_roi = sketch_scene[sy1:sy2, sx1:sx2]
+
+    for frame_idx in range(total_frames):
+        if frame_idx < reveal_frames:
+            progress = (frame_idx + 1) / float(reveal_frames)
+            mask = (reveal_ramp <= progress)[:, :, None]
+            revealed_roi = np.where(mask, full_sketch_roi, raw_canvas_roi)
+            current_frame = canvas_np.copy()
+            current_frame[sy1:sy2, sx1:sx2] = revealed_roi
+            ffmpeg_proc.stdin.write(current_frame.tobytes())
+        else:
+            ffmpeg_proc.stdin.write(sketch_scene.tobytes())
+
+    ffmpeg_proc.stdin.close()
+    ffmpeg_proc.wait()
+
+    if os.path.exists(sketch_path):
+        os.remove(sketch_path)
+
+    return meta
+
+
 def render_video(
     job_id: str,
     niche: str,
@@ -1002,21 +1226,21 @@ def render_video(
     output_dir: Optional[str] = None,
     pixabay_key: Optional[str] = None,
     category_pill: Optional[str] = None,
-    key_callout: Optional[str] = None
+    key_callout: Optional[str] = None,
+    style: str = "stock"
 ) -> Dict[str, Any]:
     """
     Main entry point to render an original, 100% copyright-compliant 9:16 vertical video:
-    - 6-8 distinct 4-second B-roll clips normalized without macro-cropping (using blurred background fit when needed)
-    - Full-screen for vertical clips; top headline banner + category pill ONLY for non-vertical clips
-    - Paced scene change every 3.5 to 4 seconds
-    - Burned-in word-by-word kinetic subtitles in lower safe zone (y=1380-1580) with glowing highlights
-    - 432Hz synthesized ambient audio mixed under edge-tts voiceover
-    - Crisp 1080x1920 custom Reel cover thumbnail
+    - style="stock": B-roll clips normalized without macro-cropping (with blurred background fit)
+    - style="whiteboard": Off-white paper canvas with OpenCV pencil sketches and 2.2s hand-drawing reveal
+    - Strict duration matching: video track covers audio_duration + 0.5s to completely eliminate end-frame freeze
+    - Burned-in word-by-word kinetic subtitles in safe zone (y=1500)
+    - Crisp 1080x1920 custom cover thumbnail
     """
     pixabay_key = pixabay_key or os.getenv("PIXABAY_API_KEY", "")
-    selected_voice = voice or VOICE_MAP.get(niche, "en-IN-PrabhatNeural")
+    selected_voice = voice or VOICE_MAP.get(niche, "en-US-AndrewNeural")
 
-    out_dir = output_dir or os.path.join("/tmp", f"render_{job_id}")
+    out_dir = output_dir or os.path.join(tempfile.gettempdir(), f"render_{job_id}")
     os.makedirs(out_dir, exist_ok=True)
 
     voice_audio_path = os.path.join(out_dir, "voiceover.mp3")
@@ -1024,7 +1248,7 @@ def render_video(
     ambient_audio_path = os.path.join(out_dir, "ambient_pad.wav")
     banner_overlay_path = os.path.join(out_dir, "banner_overlay.png")
 
-    # Generate transparent banner overlay for non-vertical clips (headline + category pill + callout)
+    # Generate transparent banner overlay for non-vertical stock clips
     generate_non_vertical_banner(
         title=topic_title,
         niche=niche,
@@ -1035,54 +1259,80 @@ def render_video(
 
     # 1. Voiceover synthesis via edge-tts & Word-by-Word Kinetic Subtitle generation
     asyncio.run(_generate_edge_tts_audio(full_script, selected_voice, voice_audio_path, ass_sub_path))
-    total_duration = get_media_duration(voice_audio_path)
+    audio_duration = get_media_duration(voice_audio_path)
+    target_video_duration = audio_duration + 0.5
+    logger.info(f"Audio Duration: {audio_duration:.2f}s | Target Video Duration: {target_video_duration:.2f}s | Style: {style}")
 
     # 2. Copyright-free ambient audio synthesis
-    synthesize_copyright_free_ambient(total_duration + 1.0, ambient_audio_path)
+    synthesize_copyright_free_ambient(target_video_duration + 1.0, ambient_audio_path)
 
-    # 3. Fetch 6-8 distinct 4-second B-roll clips via Pixabay (Videos -> Images zoompan fallback)
+    # 3. Assemble Scenes (Stock B-roll or Whiteboard Pencil Sketch)
     license_records = []
     processed_clips = []
     clip_slice_duration = 3.8
 
-    # Ensure 6 to 8 queries for a scene change every 3.5 to 4 seconds
-    queries_to_use = broll_queries[:8]
-    if len(queries_to_use) < 6:
+    # Calculate exact number of scenes required so video track strictly covers audio_duration + 0.5s
+    needed_clips_count = max(math.ceil(target_video_duration / clip_slice_duration), 6)
+    queries_to_use = list(broll_queries)
+    if len(queries_to_use) < needed_clips_count:
         default_niche_queries = {
-            "indian_finance": ["indian stock market chart", "rupee money counting", "calculator calculation office", "mumbai financial district", "indian business professional laptop", "smartphone investing app"],
-            "ai_workflows": ["coding on computer screen", "artificial intelligence technology", "automation robot arm", "software engineer typing", "digital cloud server", "cyber tech abstract"],
-            "desi_fitness": ["indian gym workout dumbbell", "paneer high protein food", "running fitness outdoor", "measuring weight scale", "healthy kitchen meal prep", "athletic training sprint"]
+            "indian_finance": ["indian stock market chart", "rupee money counting", "calculator calculation office", "mumbai financial district", "indian business professional laptop", "smartphone investing app", "tax document savings", "wealth compound interest", "mutual fund portfolio", "gold bullion investment"],
+            "ai_workflows": ["coding on computer screen", "artificial intelligence technology", "automation robot arm", "software engineer typing", "digital cloud server", "cyber tech abstract", "workflow pipeline diagram", "data science charts", "robotic process automation", "deep learning neural net"],
+            "desi_fitness": ["indian gym workout dumbbell", "paneer high protein food", "running fitness outdoor", "measuring weight scale", "healthy kitchen meal prep", "athletic training sprint", "yoga posture stretch", "protein shake shaker", "clean nutrition bowl", "dumbbells lifting repetition"]
         }
         for q in default_niche_queries.get(niche, []):
             if q not in queries_to_use:
                 queries_to_use.append(q)
-            if len(queries_to_use) >= 6:
+            if len(queries_to_use) >= needed_clips_count:
                 break
 
-    for idx, query in enumerate(queries_to_use):
-        clip_path = os.path.join(out_dir, f"broll_{idx}.mp4")
-        meta = download_broll_clip(
-            query=query,
-            output_clip_path=clip_path,
-            pixabay_key=pixabay_key,
-            duration_sec=clip_slice_duration,
-            banner_overlay_path=banner_overlay_path
-        )
+    while len(queries_to_use) < needed_clips_count:
+        queries_to_use.append(queries_to_use[len(queries_to_use) % max(len(broll_queries), 1)])
+
+    for idx in range(needed_clips_count):
+        query = queries_to_use[idx]
+        clip_path = os.path.join(out_dir, f"scene_{idx}.mp4")
+        if style == "whiteboard":
+            meta = _generate_whiteboard_scene_clip(
+                query=query,
+                output_clip_path=clip_path,
+                duration_sec=clip_slice_duration,
+                scene_num=idx + 1,
+                category_pill=category_pill,
+                pixabay_key=pixabay_key
+            )
+        else:
+            meta = download_broll_clip(
+                query=query,
+                output_clip_path=clip_path,
+                pixabay_key=pixabay_key,
+                duration_sec=clip_slice_duration,
+                banner_overlay_path=banner_overlay_path
+            )
         license_records.append(
-            f"[{meta['source']} ID: {meta['id']} | Creator: {meta['creator']} | URL: {meta['url']}]"
+            f"[{meta.get('source', 'Stock')} ID: {meta.get('id', idx)} | Creator: {meta.get('creator', 'Unknown')} | URL: {meta.get('url', 'N/A')}]"
         )
         processed_clips.append(clip_path)
 
     media_license_log = " ; ".join(license_records)
 
-    # 4. Assemble Concat Demuxer (Clip transitions every 3.8 seconds)
+    # 4. Assemble Concat Demuxer (Strictly loops clips until cumulative duration covers audio_duration + 0.5s)
     concat_list_path = os.path.join(out_dir, "concat_list.txt")
+    total_coverage = 0.0
+    clips_to_write = []
+    clip_idx = 0
+    while total_coverage < target_video_duration and processed_clips:
+        c = processed_clips[clip_idx % len(processed_clips)]
+        clips_to_write.append(c)
+        total_coverage += clip_slice_duration
+        clip_idx += 1
+
     with open(concat_list_path, "w", encoding="utf-8") as f:
-        for clip in processed_clips:
+        for clip in clips_to_write:
             f.write(f"file '{os.path.abspath(clip)}'\n")
             f.write(f"duration {clip_slice_duration:.2f}\n")
 
-    # 5. Final FFmpeg Composition (Kinetic Subtitles Burned In, No Static Cards)
+    # 5. Final FFmpeg Composition (Zero End-Frame Freeze)
     output_video_path = os.path.join(out_dir, f"{job_id}.mp4")
     output_cover_path = os.path.join(out_dir, f"{job_id}_cover.jpg")
 
@@ -1109,7 +1359,7 @@ def render_video(
         "-threads", "2",
         "-c:a", "aac",
         "-b:a", "192k",
-        "-t", f"{total_duration:.2f}",
+        "-t", f"{audio_duration:.2f}",
         "-movflags", "+faststart",
         output_video_path
     ]
@@ -1143,6 +1393,30 @@ def render_video(
         "job_id": job_id,
         "video_path": output_video_path,
         "cover_path": output_cover_path,
-        "duration": round(total_duration, 2),
+        "duration": round(audio_duration, 2),
         "media_license_log": media_license_log
     }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AutoGram Standalone Video Renderer")
+    parser.add_argument("--job_id", default=f"test_{int(uuid.uuid4().hex[:6], 16)}")
+    parser.add_argument("--niche", choices=["indian_finance", "ai_workflows", "desi_fitness"], default="indian_finance")
+    parser.add_argument("--title", default="Smart Guide 2026")
+    parser.add_argument("--script", default="Here is the exact step-by-step breakdown. Stop losing money and start optimizing today.")
+    parser.add_argument("--style", choices=["stock", "whiteboard"], default="stock")
+    args = parser.parse_args()
+
+    res = render_video(
+        job_id=args.job_id,
+        niche=args.niche,
+        topic_title=args.title,
+        full_script=args.script,
+        broll_queries=["stock market growth", "calculator money", "smart banking app"],
+        style=args.style
+    )
+    print(f"Rendered video: {res['video_path']} (duration: {res['duration']}s)")
+
+
+if __name__ == "__main__":
+    main()

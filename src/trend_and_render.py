@@ -13,6 +13,7 @@ import sys
 import json
 import uuid
 import time
+import random
 import argparse
 import logging
 from datetime import datetime, timezone, timedelta
@@ -41,7 +42,7 @@ NICHE_CONFIGS = {
     "indian_finance": {
         "niche": "indian_finance",
         "display_name": "Indian Personal Finance, Tax Rules & Smart Investing",
-        "voice": "en-IN-PrabhatNeural",
+        "voice": "en-US-AndrewNeural",
         "news_query": "income tax OR mutual funds OR personal finance India",
         "reddit_sub": "personalfinanceindia",
         "persona_rule": (
@@ -55,7 +56,7 @@ NICHE_CONFIGS = {
     "ai_workflows": {
         "niche": "ai_workflows",
         "display_name": "AI Tools, Automation & Career Productivity (@stackpulse.ai)",
-        "voice": "en-IN-NeerjaNeural",
+        "voice": "en-US-AndrewNeural",
         "news_query": "artificial intelligence OR AI tools OR tech automation",
         "reddit_sub": "developersIndia",
         "persona_rule": (
@@ -71,7 +72,7 @@ NICHE_CONFIGS = {
     "desi_fitness": {
         "niche": "desi_fitness",
         "display_name": "High-Protein Indian Nutrition, Meal Prep & Fitness (@desimacros)",
-        "voice": "en-IN-PrabhatNeural",
+        "voice": "en-US-AndrewNeural",
         "news_query": "health fitness nutrition hairfall posture India",
         "reddit_sub": "Fitness_India",
         "persona_rule": (
@@ -86,6 +87,42 @@ NICHE_CONFIGS = {
         "disclaimer": "General fitness education. Not clinical or medical nutrition advice. Consult a healthcare professional before dietary changes."
     }
 }
+
+FORMAT_ROTATION = [
+    {
+        "id": "listicle",
+        "name": "Top 5 / Top 7 Listicle",
+        "prompt_directive": (
+            "MANDATORY FORMAT: TOP 5 / TOP 7 NUMBERED LISTICLE\n"
+            "- Hook (0-5s): High-stakes interrupt hook naming the list (e.g. '5 silent money leaks draining ₹35,000 every year from your salary account.').\n"
+            "- Numbered Points: Cover 5 concrete numbered items (#1, #2, #3, #4, #5) with exact real numbers, rules, tools, protein grams, or calculations.\n"
+            "- Visual Scenes: Generate 9 to 11 visual queries corresponding sequentially to the hook, each numbered point (#1 to #5), and the final CTA.\n"
+            "- Final 5s: 'Comment KEYWORD for the complete cheat sheet' call to action."
+        )
+    },
+    {
+        "id": "deep_breakdown",
+        "name": "Step-by-Step Deep Breakdown",
+        "prompt_directive": (
+            "MANDATORY FORMAT: STEP-BY-STEP DEEP BREAKDOWN\n"
+            "- Hook (0-5s): Bold problem hook with surprising metric or before/after benchmark.\n"
+            "- 4-Step Actionable System: Step 1 (Diagnostic/Foundation), Step 2 (Exact Mechanism/Tool/Section), Step 3 (The Optimization/Calculation), Step 4 (The Real-World Outcome).\n"
+            "- Visual Scenes: Generate 9 to 11 visual queries showing the step-by-step visual progression from problem to diagnosis to execution to final result.\n"
+            "- Final 5s: 'Comment KEYWORD for the step-by-step blueprint' call to action."
+        )
+    },
+    {
+        "id": "myth_vs_reality",
+        "name": "Myth vs. Reality",
+        "prompt_directive": (
+            "MANDATORY FORMAT: MYTH VS. REALITY BREAKDOWN\n"
+            "- Hook (0-5s): Provocative widespread Indian misconception with real costs or wasted effort.\n"
+            "- 3 Concrete Myth Debunks: For Myth #1, Myth #2, Myth #3, clearly contrast 'The Myth' vs 'The Ground Truth Math/Science' with verifiable data, real alternative foods/rules/tools.\n"
+            "- Visual Scenes: Generate 9 to 11 visual queries alternating between the myth misconception and the practical reality truth.\n"
+            "- Final 5s: 'Comment KEYWORD for the verified breakdown guide' call to action."
+        )
+    }
+]
 
 
 # ------------------------------------------------------------------------------
@@ -146,13 +183,15 @@ def fetch_india_trends(niche: str) -> str:
 # ------------------------------------------------------------------------------
 def generate_script_with_gemini(niche: str, trend_signals: str, past_titles: List[str]) -> Dict[str, Any]:
     """
-    Calls Gemini Flash-Lite to craft a concrete, high-retention 35-55s script (75-115 words, no fluff):
-    - 0-3s Pattern-Interrupt Hook with real numbers
-    - 3-18s Exact Mechanism (real tools, exact prompts, exact formulas, or rules/sections)
-    - 18-28s Concrete Example / Before-After Result (real input -> output numbers)
-    - 28-33s Save/Comment CTA with specific keyword
-    - 8-10 distinct visual b-roll queries
-    - Video-matched youtube_title (<60 chars), category_pill, key_callout, caption (3 bullets + CTA), and 8-10 specific hashtags
+    Calls Gemini Flash-Lite to craft a high-retention 65-80s script (175-205 words, no fluff):
+    - Randomly rotates across 3 proven formats:
+        1. Top 5 / Top 7 Listicle (with #1-#5 visual callouts)
+        2. Step-by-Step Deep Breakdown (4-step comprehensive system)
+        3. Myth vs. Reality (debunking 3 common misconceptions)
+    - 0-5s Pattern-Interrupt Hook with real numbers
+    - Concrete mechanisms (real tools, prompts, formulas, or rules/sections)
+    - 9-11 distinct visual scene queries
+    - Video-matched youtube_title (<60 chars), category_pill, key_callout, caption, and 8-10 specific hashtags
     """
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -160,6 +199,8 @@ def generate_script_with_gemini(niche: str, trend_signals: str, past_titles: Lis
 
     cfg = NICHE_CONFIGS[niche]
     avoid_titles = " ; ".join(past_titles[-30:]) if past_titles else "None"
+    chosen_format = random.choice(FORMAT_ROTATION)
+    logger.info(f"Selected Content Format: [{chosen_format['name']}] for niche '{niche}'")
 
     prompt_text = f"""You are a senior copyright-compliance short-form script architect for Indian creators in 2026.
 NICHE: {cfg['display_name']}
@@ -167,19 +208,20 @@ POLICY & PERSONA CONSTRAINTS: {cfg['persona_rule']}
 RECENT 30 TITLES TO AVOID DUPLICATING: {avoid_titles}
 RAW TREND SIGNALS: {trend_signals}
 
+{chosen_format['prompt_directive']}
+
 MANDATORY 2026 SAFEGUARDS:
 1. Anti-Plagiarism: NEVER copy, paraphrase, or read aloud any headline or post. Use trend signals ONLY to pick 1 underlying topic keyword.
-2. 100% Original Educational Value: Fresh Indian-context hook, 1 concrete original calculation/comparison, 1 actionable takeaway.
-3. No Fake Personas: Do NOT claim to be a doctor, certified nutritionist, CA, or SEBI advisor. Frame as practical concepts, public figures, or daily life.
+2. 100% Original Educational Value: Fresh Indian-context hook, concrete calculations/comparisons, and actionable takeaways.
+3. No Fake Personas: Do NOT claim to be a doctor, certified nutritionist, CA, or SEBI advisor. Frame as practical concepts, public figures, or daily life comparisons.
 
-MANDATORY 4-PART SCRIPT STRUCTURE (Total: 75 to 115 words, tightly paced for 35 to 55 seconds spoken at natural Indian pace):
-- 0–3s Pattern-Interrupt Hook: Specific bold claim with real numbers (e.g. "93% of Indian investors lose ₹14,000 every year to this one expense ratio trap.", or "Stop manually writing meeting minutes—this 2-minute n8n webhook extracts action items instantly.").
-- 3–18s Exact Mechanism: Name real tools, exact prompts, exact formulas, or exact Section numbers (e.g. Section 80CCD(1B), Claude 3.7 Sonnet Artifacts, Ollama + DeepSeek R1, 100-Age equity rule). NEVER use vague fluff like "use an automation tool" or "invest smartly".
-- 18–28s Concrete Example / Before-After Result: Real input -> output numbers (e.g. "₹10,000 monthly SIP: At 1% expense ratio you get ₹98 Lakhs, at 0.1% you get ₹1.18 Crore—a ₹20 Lakh difference.", or "Input 45-minute Hindi audio -> Output structured Notion table in 12 seconds.").
-- 28–35s "Comment KEYWORD for Guide" CTA: For all scripts (especially ai_workflows and DIY/tech/career guides), the final 5-second spoken call-to-action MUST instruct viewers to comment a specific 1-word keyword to receive the exact guide, blueprint, template, or checklist (e.g., "Comment 'GUIDE' and I'll send you the exact setup steps and free link", "Comment 'RESUME' for the complete checklist", "Comment 'PROMPT' for the raw template", or "Comment 'TAX' for the calculation sheet").
+MANDATORY SCRIPT LENGTH & TIMING (STRICT 65–80 SECONDS):
+- Word Count: EXACTLY 175 to 205 words spoken naturally at +8% pace (strictly under 90 seconds for vertical Reels and YouTube Shorts).
+- Do NOT output short 40-second scripts. Pack rich, actionable, high-signal information without filler.
+- Scene Visual Queries: Output EXACTLY 9 to 11 distinct, descriptive visual search queries (broll_queries) matching script beats and numbered points.
 
 VISUAL & METADATA REQUIREMENTS:
-1. Output exactly 8-10 distinct, specific visual search queries (broll_queries) matching script beats (NO brand logos, NO celebrities, NO identifiable people; prefer vertical-friendly actions).
+1. Output exactly 9-11 distinct visual search queries (broll_queries) matching script beats (NO brand logos, NO celebrities, NO identifiable people; prefer vertical-friendly actions).
 2. Output a curiosity-driven youtube_title strictly under 60 characters.
 3. Output a 2-3 word category_pill badge in ALL CAPS (e.g. "DIY TECH", "HAIR & SKIN", "TAX SAVER", "POSTURE FIX", "SIP MATH", "AI SHORTCUT").
 4. Output a 4-6 word key_callout takeaway in ALL CAPS with real numbers/steps (e.g. "SAVE ₹24,000 IN 2026", "3-MIN CHIN TUCK DAILY", "AUTOMATE IN 3 STEPS").
@@ -190,17 +232,18 @@ VISUAL & METADATA REQUIREMENTS:
 
 Return valid JSON strictly matching schema:
 {{
+  "format_type": "{chosen_format['id']}",
   "youtube_title": "Curiosity-driven hook title under 60 chars",
   "topic_title": "Short 4-6 word title",
   "category_pill": "DIY TECH",
   "key_callout": "AUTOMATE IN 3 STEPS",
   "cta_keyword": "GUIDE",
-  "guide_reply_text": "Here is the exact setup blueprint:\n1. Open n8n cloud or run docker n8n locally\n2. Add Webhook trigger + Gemini Flash API node\n3. Paste prompt: 'Extract key action items as markdown table'\n4. Connect to Notion/Google Sheets output node!",
-  "script_hook": "First 3-second hook with real numbers",
-  "full_script": "75 to 115 word spoken script following the 4-part structure",
-  "caption": "• Key takeaway 1\n• Exact mechanism 2\n• Concrete outcome 3\n\nComment GUIDE below and I'll send the complete step-by-step blueprint straight to your comments/DMs!",
+  "guide_reply_text": "Here is the exact setup blueprint:\n1. Step one\n2. Step two\n3. Step three",
+  "script_hook": "First 3-5 second hook with real numbers",
+  "full_script": "175 to 205 word spoken script timed for 65 to 80 seconds following the format",
+  "caption": "• Key takeaway 1\n• Exact mechanism 2\n• Concrete outcome 3\n\nComment GUIDE below and I'll send the complete blueprint!",
   "hashtags": ["#IndianFinance", "#MutualFunds", "#SIPInvesting", "#TaxSaving2026", "#WealthBuilding", "#MoneyHacks", "#ReelsIndia", "#PersonalFinance"],
-  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5", "query 6", "query 7", "query 8"]
+  "broll_queries": ["query 1", "query 2", "query 3", "query 4", "query 5", "query 6", "query 7", "query 8", "query 9", "query 10"]
 }}
 """
 
@@ -462,12 +505,19 @@ def main():
         required=True,
         help="Target niche channel pair"
     )
+    parser.add_argument(
+        "--style",
+        choices=["stock", "whiteboard"],
+        default="stock",
+        help="Visual presentation style (stock video B-roll vs whiteboard pencil-sketch explainer)"
+    )
     args = parser.parse_args()
     niche = args.niche
+    presentation_style = args.style
     cfg = NICHE_CONFIGS[niche]
 
     logger.info(f"============================================================")
-    logger.info(f"Starting Trend Scout & Video Synthesis for: {cfg['display_name']}")
+    logger.info(f"Starting Trend Scout & Video Synthesis for: {cfg['display_name']} [Style: {presentation_style.upper()}]")
     logger.info(f"============================================================")
 
     # 1. Deduplication (Last 30 titles)
@@ -512,7 +562,8 @@ def main():
         visual_cards=visual_cards,
         voice=cfg["voice"],
         category_pill=category_pill,
-        key_callout=key_callout
+        key_callout=key_callout,
+        style=presentation_style
     )
     video_path = render_result["video_path"]
     cover_path = render_result["cover_path"]

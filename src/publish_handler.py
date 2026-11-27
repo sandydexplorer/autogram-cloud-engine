@@ -25,7 +25,8 @@ from storage_utils import (
     delete_from_cloudinary,
     upload_to_google_drive,
     archive_to_google_drive,
-    get_token_for_niche
+    get_token_for_niche,
+    get_master_spreadsheet
 )
 
 logger = logging.getLogger("autogram.publisher")
@@ -118,20 +119,71 @@ def publish_to_instagram_reels(
 
 
 # ------------------------------------------------------------------------------
-# 2. YouTube Shorts Publisher via Data API v3
+# 2. YouTube Shorts Publisher via Data API v3 (Dual-GCP Quota Balancer)
 # ------------------------------------------------------------------------------
-def refresh_youtube_access_token(niche: str) -> str:
+def count_today_published_for_niche(niche: str) -> int:
+    """Counts how many rows for this niche were marked PUBLISHED or PARTIAL_PUBLISH today (IST)."""
+    try:
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Content_Schedule")
+        records = ws.get_all_values()
+        if len(records) <= 1:
+            return 0
+        from datetime import datetime, timezone, timedelta
+        ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        today_ist_prefix = ist_now.strftime("%Y-%m-%d")
+        count = 0
+        for row in records[1:]:
+            if len(row) > 11:
+                row_time = row[1]
+                row_niche = row[2]
+                row_status = row[11]
+                if row_niche == niche and row_status in ("PUBLISHED", "PARTIAL_PUBLISH"):
+                    if today_ist_prefix in row_time:
+                        count += 1
+        return count
+    except Exception as e:
+        logger.warning(f"Could not check today's published count in Google Sheet: {e}")
+        return 0
+
+
+def get_youtube_oauth_credentials(niche: str, prefer_backup: bool = False) -> Tuple[str, str, str]:
+    """
+    Resolves YouTube OAuth credentials using Dual-GCP Quota Balancer:
+    - Channel 3 (desi_fitness): Uses secondary GCP project (YT_CLIENT_ID_2 / YT_CLIENT_SECRET_2) when configured.
+    - Channel 2 (ai_workflows): Uses primary credentials, or secondary backup if prefer_backup=True.
+    - Channel 1 (indian_finance): Always uses primary credentials.
+    """
+    client_id_1 = (os.getenv("YT_CLIENT_ID") or "").strip()
+    client_secret_1 = (os.getenv("YT_CLIENT_SECRET") or "").strip()
+    client_id_2 = (os.getenv("YT_CLIENT_ID_2") or "").strip()
+    client_secret_2 = (os.getenv("YT_CLIENT_SECRET_2") or "").strip()
+
+    refresh_token_1 = (os.getenv("YT_REFRESH_TOKEN_1") or "").strip()
+    refresh_token_2 = (os.getenv("YT_REFRESH_TOKEN_2") or "").strip()
+    refresh_token_3 = (os.getenv("YT_REFRESH_TOKEN_3") or "").strip()
+    refresh_token_2_backup = (os.getenv("YT_REFRESH_TOKEN_2_BACKUP") or "").strip()
+
+    if niche == "desi_fitness":
+        if client_id_2 and client_secret_2 and refresh_token_3:
+            logger.info("Channel 3 (desi_fitness): Routing to secondary GCP project (YT_CLIENT_ID_2).")
+            return client_id_2, client_secret_2, refresh_token_3
+        logger.info("Channel 3 (desi_fitness): Using primary GCP project.")
+        return client_id_1, client_secret_1, refresh_token_3
+
+    elif niche == "ai_workflows":
+        if prefer_backup and client_id_2 and client_secret_2 and refresh_token_2_backup:
+            logger.info("Channel 2 (ai_workflows): Routing to secondary GCP project backup credentials.")
+            return client_id_2, client_secret_2, refresh_token_2_backup
+        return client_id_1, client_secret_1, refresh_token_2
+
+    else:
+        # indian_finance
+        return client_id_1, client_secret_1, refresh_token_1
+
+
+def refresh_youtube_access_token_with_creds(client_id: str, client_secret: str, refresh_token: str) -> str:
     """Exchanges YouTube OAuth2 refresh token for a short-lived access token."""
-    client_id = os.getenv("YT_CLIENT_ID")
-    client_secret = os.getenv("YT_CLIENT_SECRET")
-
-    token_map = {
-        "indian_finance": "YT_REFRESH_TOKEN_1",
-        "ai_workflows": "YT_REFRESH_TOKEN_2",
-        "desi_fitness": "YT_REFRESH_TOKEN_3"
-    }
-    refresh_token = os.getenv(token_map.get(niche, "YT_REFRESH_TOKEN_1"))
-
     if not client_id or not client_secret or not refresh_token:
         raise ValueError("YouTube OAuth credentials missing in environment.")
 
@@ -144,13 +196,47 @@ def refresh_youtube_access_token(niche: str) -> str:
     }
     resp = requests.post(token_url, data=payload, timeout=60)
     if resp.status_code != 200:
-        raise RuntimeError(f"YouTube token refresh failed: {resp.text}")
+        raise RuntimeError(f"YouTube token refresh failed ({resp.status_code}): {resp.text}")
 
     token_data = resp.json()
     access_token = token_data.get("access_token")
     if not access_token:
         raise RuntimeError(f"access_token missing in YouTube token response: {token_data}")
     return access_token
+
+
+def _execute_youtube_upload(access_token: str, video_path: str, metadata: dict) -> str:
+    """Performs 2-step resumable upload to YouTube Data API v3."""
+    init_url = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": "video/mp4"
+    }
+    init_resp = requests.post(init_url, headers=headers, json=metadata, timeout=60)
+    if init_resp.status_code != 200:
+        raise RuntimeError(f"YouTube resumable upload init failed ({init_resp.status_code}): {init_resp.text}")
+
+    upload_location = init_resp.headers.get("Location")
+    if not upload_location:
+        raise RuntimeError(f"YouTube resumable upload location header missing: {init_resp.headers}")
+
+    file_size = os.path.getsize(video_path)
+    with open(video_path, "rb") as f:
+        put_headers = {
+            "Content-Type": "video/mp4",
+            "Content-Length": str(file_size)
+        }
+        upload_resp = requests.put(upload_location, headers=put_headers, data=f, timeout=120)
+
+    if upload_resp.status_code not in (200, 201):
+        raise RuntimeError(f"YouTube binary upload failed ({upload_resp.status_code}): {upload_resp.text}")
+
+    yt_id = upload_resp.json().get("id")
+    if not yt_id:
+        raise RuntimeError(f"YouTube upload ID missing in response: {upload_resp.text}")
+    logger.info(f"[SUCCESS] Video published live to YouTube Shorts! ID: {yt_id}")
+    return yt_id
 
 
 def publish_to_youtube_shorts(
@@ -162,11 +248,11 @@ def publish_to_youtube_shorts(
 ) -> str:
     """
     Uploads vertical video as YouTube Short with video-matched metadata and 2026 Altered/Synthetic disclosures.
+    Uses Dual-GCP Quota Balancer:
+    - Channel 3 (desi_fitness): Uses secondary GCP project when configured.
+    - Channel 2 (ai_workflows): Switches to secondary GCP project if >= 2 videos published today or on 403 quotaExceeded.
     Returns YouTube Video ID.
     """
-    access_token = refresh_youtube_access_token(niche)
-
-    # Format tags line
     tag_elements = tags or ["Shorts", "India", niche]
     tags_line = " ".join([f"#{t}" if not t.startswith("#") else t for t in tag_elements])
     full_description = (
@@ -191,38 +277,41 @@ def publish_to_youtube_shorts(
         }
     }
 
-    # Step 1: Initiate Resumable Upload
-    init_url = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
-    headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Content-Type": "application/json; charset=UTF-8",
-        "X-Upload-Content-Type": "video/mp4"
-    }
-    init_resp = requests.post(init_url, headers=headers, json=metadata, timeout=60)
-    if init_resp.status_code != 200:
-        raise RuntimeError(f"YouTube resumable upload init failed: {init_resp.text}")
+    # Determine whether to proactively prefer backup GCP project
+    prefer_backup = False
+    has_backup_for_ch2 = bool(os.getenv("YT_CLIENT_ID_2") and os.getenv("YT_REFRESH_TOKEN_2_BACKUP"))
+    if niche == "ai_workflows" and has_backup_for_ch2:
+        today_published = count_today_published_for_niche("ai_workflows")
+        if today_published >= 2:
+            logger.info(f"Channel 2 (ai_workflows) already has {today_published} published videos today. Proactively using secondary GCP quota balancer.")
+            prefer_backup = True
 
-    upload_location = init_resp.headers.get("Location")
-    if not upload_location:
-        raise RuntimeError(f"YouTube resumable upload location header missing: {init_resp.headers}")
+    cid, csec, rtoken = get_youtube_oauth_credentials(niche, prefer_backup=prefer_backup)
+    try:
+        access_token = refresh_youtube_access_token_with_creds(cid, csec, rtoken)
+    except Exception as e_refresh:
+        # If Channel 3 (desi_fitness) failed with invalid_client/unauthorized on Project 2, safely fallback to Project 1
+        cid_2 = (os.getenv("YT_CLIENT_ID_2") or "").strip()
+        if niche == "desi_fitness" and cid == cid_2:
+            logger.warning(f"Channel 3 (desi_fitness) token refresh failed on Project 2 ({e_refresh}). Falling back to primary GCP credentials...")
+            cid_1 = (os.getenv("YT_CLIENT_ID") or "").strip()
+            csec_1 = (os.getenv("YT_CLIENT_SECRET") or "").strip()
+            access_token = refresh_youtube_access_token_with_creds(cid_1, csec_1, rtoken)
+            cid, csec = cid_1, csec_1
+        else:
+            raise
 
-    # Step 2: Upload Video File
-    file_size = os.path.getsize(video_path)
-    with open(video_path, "rb") as f:
-        put_headers = {
-            "Content-Type": "video/mp4",
-            "Content-Length": str(file_size)
-        }
-        upload_resp = requests.put(upload_location, headers=put_headers, data=f, timeout=120)
-
-    if upload_resp.status_code not in (200, 201):
-        raise RuntimeError(f"YouTube binary upload failed: {upload_resp.text}")
-
-    yt_id = upload_resp.json().get("id")
-    if not yt_id:
-        raise RuntimeError(f"YouTube upload ID missing in response: {upload_resp.text}")
-    logger.info(f"[SUCCESS] Video published live to YouTube Shorts! ID: {yt_id}")
-    return yt_id
+    try:
+        return _execute_youtube_upload(access_token, video_path, metadata)
+    except Exception as e:
+        err_msg = str(e).lower()
+        is_quota = "quotaexceeded" in err_msg or "403" in err_msg or "quota" in err_msg
+        if is_quota and niche == "ai_workflows" and not prefer_backup and has_backup_for_ch2:
+            logger.warning("YouTube quotaExceeded on primary credentials for Channel 2. Automatically failing over to secondary GCP project...")
+            cid_b, csec_b, rtoken_b = get_youtube_oauth_credentials(niche, prefer_backup=True)
+            token_backup = refresh_youtube_access_token_with_creds(cid_b, csec_b, rtoken_b)
+            return _execute_youtube_upload(token_backup, video_path, metadata)
+        raise
 
 
 # ------------------------------------------------------------------------------

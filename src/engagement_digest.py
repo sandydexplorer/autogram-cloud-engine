@@ -59,16 +59,26 @@ def get_drive_expiry_alert(now_dt: datetime) -> str:
 
 
 def refresh_youtube_token_for_niche(niche: str) -> Optional[str]:
-    """Exchanges YouTube OAuth2 refresh token for a short-lived access token."""
-    client_id = os.getenv("YT_CLIENT_ID")
-    client_secret = os.getenv("YT_CLIENT_SECRET")
+    """Exchanges YouTube OAuth2 refresh token for a short-lived access token using dual-GCP quota balancer."""
+    client_id_1 = (os.getenv("YT_CLIENT_ID") or "").strip()
+    client_secret_1 = (os.getenv("YT_CLIENT_SECRET") or "").strip()
+    client_id_2 = (os.getenv("YT_CLIENT_ID_2") or "").strip()
+    client_secret_2 = (os.getenv("YT_CLIENT_SECRET_2") or "").strip()
 
     token_map = {
         "indian_finance": "YT_REFRESH_TOKEN_1",
         "ai_workflows": "YT_REFRESH_TOKEN_2",
         "desi_fitness": "YT_REFRESH_TOKEN_3"
     }
-    refresh_token = os.getenv(token_map.get(niche, "YT_REFRESH_TOKEN_1"))
+    refresh_token = (os.getenv(token_map.get(niche, "YT_REFRESH_TOKEN_1")) or "").strip()
+
+    # Route Channel 3 (desi_fitness) to secondary GCP project if configured
+    if niche == "desi_fitness" and client_id_2 and client_secret_2:
+        client_id = client_id_2
+        client_secret = client_secret_2
+    else:
+        client_id = client_id_1
+        client_secret = client_secret_1
 
     if not client_id or not client_secret or not refresh_token:
         logger.warning(f"YouTube credentials missing for niche '{niche}'.")
@@ -87,6 +97,32 @@ def refresh_youtube_token_for_niche(niche: str) -> Optional[str]:
             return resp.json().get("access_token")
         else:
             logger.warning(f"YouTube token refresh failed for {niche}: {resp.text}")
+            # If Channel 3 (desi_fitness) failed on secondary GCP project, retry with primary GCP project
+            if niche == "desi_fitness" and client_id == client_id_2 and client_id_1 and client_secret_1:
+                logger.info("Channel 3 token refresh failed on Project 2. Retrying with primary GCP project credentials...")
+                payload_fb = {
+                    "client_id": client_id_1,
+                    "client_secret": client_secret_1,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token"
+                }
+                resp_fb = requests.post(token_url, data=payload_fb, timeout=30)
+                if resp_fb.status_code == 200:
+                    return resp_fb.json().get("access_token")
+
+            # Try backup token for ai_workflows if configured
+            backup_token = (os.getenv("YT_REFRESH_TOKEN_2_BACKUP") or "").strip()
+            if niche == "ai_workflows" and client_id_2 and client_secret_2 and backup_token:
+                logger.info("Attempting YouTube token refresh with secondary backup credentials for ai_workflows...")
+                payload2 = {
+                    "client_id": client_id_2,
+                    "client_secret": client_secret_2,
+                    "refresh_token": backup_token,
+                    "grant_type": "refresh_token"
+                }
+                resp2 = requests.post(token_url, data=payload2, timeout=30)
+                if resp2.status_code == 200:
+                    return resp2.json().get("access_token")
     except Exception as e:
         logger.warning(f"YouTube token refresh error for {niche}: {e}")
 
