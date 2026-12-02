@@ -37,6 +37,12 @@ CRITICAL_ENV_VARS: Dict[str, List[str]] = {
         "GOOGLE_SHEET_ID",
         "GOOGLE_SERVICE_ACCOUNT_JSON"
     ],
+    "01b_telegram_batch_notifier": [
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "GOOGLE_SHEET_ID",
+        "GOOGLE_SERVICE_ACCOUNT_JSON"
+    ],
     "02_publish_handler": [
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",

@@ -313,14 +313,17 @@ def update_content_schedule_status(
     drive_id: str = "",
     yt_id: str = "",
     ig_id: str = "",
-    error_log: str = ""
+    error_log: str = "",
+    telegram_msg_id: str = ""
 ):
-    """Updates status and IDs on a given row."""
+    """Updates status, Telegram message ID, and platform IDs on a given row."""
     sh = get_master_spreadsheet()
     ws = sh.worksheet("Content_Schedule")
 
     # Column 12: Status
     ws.update_cell(row_number, 12, status)
+    if telegram_msg_id:
+        ws.update_cell(row_number, 13, str(telegram_msg_id))
     if drive_id:
         ws.update_cell(row_number, 17, drive_id)
     if yt_id:
@@ -329,6 +332,47 @@ def update_content_schedule_status(
         ws.update_cell(row_number, 19, ig_id)
     if error_log:
         ws.update_cell(row_number, 20, error_log)
+
+
+def get_queued_rows_for_slot(
+    slot: str,
+    niche_order: Optional[List[str]] = None
+) -> Tuple[List[Dict[str, Any]], List[int]]:
+    """
+    Finds all rows queued for a given batch slot (Status == 'QUEUED_<SLOT>').
+    Returns:
+      - selected_rows: up to 1 latest row per niche ordered by niche_order
+      - superseded_row_numbers: older duplicate queued row numbers for the same niche & slot
+    """
+    target_status = f"QUEUED_{slot.strip().upper()}"
+    ordered_niches = niche_order or ["desi_fitness", "indian_finance", "ai_workflows"]
+
+    sh = get_master_spreadsheet()
+    ws = sh.worksheet("Content_Schedule")
+    all_values = ws.get_all_values()
+
+    by_niche: Dict[str, List[Dict[str, Any]]] = {}
+    for idx, row in enumerate(all_values[1:], start=2):
+        if len(row) > 14 and row[11].strip().upper() == target_status:
+            niche = row[2].strip()
+            entry = {"row_number": idx, "values": row}
+            by_niche.setdefault(niche, []).append(entry)
+
+    selected_rows: List[Dict[str, Any]] = []
+    superseded_row_numbers: List[int] = []
+
+    seen_niches = set()
+    for niche in ordered_niches + [n for n in by_niche.keys() if n not in ordered_niches]:
+        if niche in seen_niches or niche not in by_niche:
+            continue
+        seen_niches.add(niche)
+        candidates = by_niche[niche]
+        # Keep the newest row for this niche & slot; mark older ones as superseded
+        selected_rows.append(candidates[-1])
+        for older in candidates[:-1]:
+            superseded_row_numbers.append(older["row_number"])
+
+    return selected_rows, superseded_row_numbers
 
 
 def get_token_for_niche(niche: str) -> Dict[str, str]:

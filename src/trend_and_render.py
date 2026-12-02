@@ -13,6 +13,7 @@ import sys
 import json
 import uuid
 import time
+import shutil
 import random
 import argparse
 import logging
@@ -33,6 +34,10 @@ try:
     from gemini_client import generate_json, clean_and_parse_json, discover_models
 except ImportError:
     from src.gemini_client import generate_json, clean_and_parse_json, discover_models
+try:
+    from telegram_utils import build_approval_caption, send_telegram_approval
+except ImportError:
+    from src.telegram_utils import build_approval_caption, send_telegram_approval
 
 logger = logging.getLogger("autogram.scout_and_render")
 if not logger.handlers:
@@ -284,226 +289,8 @@ Return valid JSON strictly matching schema:
 
 
 # ------------------------------------------------------------------------------
-# 3. Telegram Approval Push
+# 3. Telegram Approval Push (delegated to shared telegram_utils module)
 # ------------------------------------------------------------------------------
-def build_approval_caption(
-    job_id: str,
-    niche: str,
-    title: str,
-    hook: str,
-    script: str,
-    duration: float,
-    license_log: str,
-    cloudinary_url: str,
-    caption_text: str = "",
-    hashtags_str: str = "",
-    cover_url: str = "",
-    cta_keyword: str = "",
-    max_length: int = 950
-) -> str:
-    """
-    Builds a structured Telegram caption strictly bounded to max_length (default 950 chars,
-    well below Telegram's 1,024 sendVideo limit). Preserves the critical header (niche, Job ID,
-    title, duration, CTA, hook) and footer links intact, while cleanly truncating preview script/caption.
-    """
-    # 1. Header with critical metadata
-    header_parts = [
-        "🎬 *NEW SHORT/REEL READY FOR APPROVAL*",
-        f"📌 *Niche:* `{niche}`",
-        f"🆔 *Job ID:* `{job_id}`",
-        f"🏷️ *Title:* *{title}*",
-        f"⏱️ *Duration:* {duration}s",
-    ]
-    if cta_keyword:
-        header_parts.append(f"🔑 *CTA Keyword:* `{cta_keyword}`")
-    if hook:
-        header_parts.append(f"🗣️ *Hook:* \"{hook}\"")
-
-    header = "\n".join(header_parts) + "\n\n"
-
-    # 2. Footer with essential links
-    footer_parts = []
-    if cover_url:
-        footer_parts.append(f"🖼️ *Cover:* [Preview]({cover_url})")
-    if license_log:
-        lic_snippet = license_log[:70] + ("..." if len(license_log) > 70 else "")
-        footer_parts.append(f"⚖️ *License:* `{lic_snippet}`")
-    footer_parts.append(f"🌐 *Cloudinary:* [Direct Link]({cloudinary_url})")
-
-    footer = "\n\n" + "\n".join(footer_parts)
-
-    # 3. Check if full candidate fits without truncation
-    caption_block = f"📝 *Caption:*\n{caption_text}\n\n" if caption_text else ""
-    tags_block = f"🏷️ *Tags:* `{hashtags_str}`\n\n" if hashtags_str else ""
-
-    full_candidate = (
-        f"{header}"
-        f"📜 *Full Script:*\n{script}\n\n"
-        f"{caption_block}"
-        f"{tags_block}"
-        f"{footer}"
-    ).strip()
-
-    if len(full_candidate) <= max_length:
-        return full_candidate
-
-    # 4. Truncate script and caption body to fit within budget
-    tags_line = f"🏷️ *Tags:* `{hashtags_str[:80]}`\n\n" if hashtags_str else ""
-    fixed_overhead = len(header) + len(footer) + len(tags_line) + len("📜 *Script:*\n\n")
-    if caption_text:
-        fixed_overhead += len("📝 *Caption:*\n\n")
-
-    available_for_text = max_length - fixed_overhead
-
-    if available_for_text <= 60:
-        short_script = script[:50] + "..." if len(script) > 50 else script
-        body = f"📜 *Script:*\n{short_script}\n\n"
-    elif caption_text:
-        script_allowance = max(80, int(available_for_text * 0.65))
-        caption_allowance = max(40, available_for_text - script_allowance)
-
-        short_script = script if len(script) <= script_allowance else (script[:script_allowance - 3].rstrip() + "...")
-        short_cap = caption_text if len(caption_text) <= caption_allowance else (caption_text[:caption_allowance - 3].rstrip() + "...")
-        body = f"📜 *Script:*\n{short_script}\n\n📝 *Caption:*\n{short_cap}\n\n"
-    else:
-        short_script = script if len(script) <= available_for_text else (script[:available_for_text - 3].rstrip() + "...")
-        body = f"📜 *Script:*\n{short_script}\n\n"
-
-    final_caption = f"{header}{body}{tags_line}{footer}".strip()
-
-    if len(final_caption) > max_length:
-        final_caption = final_caption[:max_length - 3] + "..."
-
-    return final_caption
-
-
-def send_telegram_approval(
-    video_path: str,
-    job_id: str,
-    niche: str,
-    title: str,
-    hook: str,
-    script: str,
-    duration: float,
-    license_log: str,
-    cloudinary_url: str,
-    caption_text: str = "",
-    hashtags_str: str = "",
-    cover_url: str = "",
-    cta_keyword: str = ""
-) -> Optional[int]:
-    """
-    Sends the rendered video to Telegram with an inline approval keyboard.
-    Enforces a strict <=950 char caption cap so Telegram 400 'caption is too long'
-    is never triggered.
-    If sendVideo still fails (HTTP 400 or network error), falls back to sending a
-    sendMessage containing the Cloudinary video URL, truncated preview, and the
-    exact same inline approval buttons so approval requests are never dropped.
-    """
-    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID")
-    if not bot_token or not chat_id:
-        logger.warning("Telegram bot credentials not configured; skipping Telegram alert.")
-        return None
-
-    caption = build_approval_caption(
-        job_id=job_id,
-        niche=niche,
-        title=title,
-        hook=hook,
-        script=script,
-        duration=duration,
-        license_log=license_log,
-        cloudinary_url=cloudinary_url,
-        caption_text=caption_text,
-        hashtags_str=hashtags_str,
-        cover_url=cover_url,
-        cta_keyword=cta_keyword,
-        max_length=950
-    )
-
-    inline_keyboard = {
-        "inline_keyboard": [
-            [{"text": "✅ Approve & Publish", "callback_data": f"approve:{job_id}"}],
-            [
-                {"text": "🔄 Regenerate", "callback_data": f"regen:{job_id}"},
-                {"text": "❌ Reject", "callback_data": f"reject:{job_id}"}
-            ]
-        ]
-    }
-
-    url_video = f"https://api.telegram.org/bot{bot_token}/sendVideo"
-    url_message = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-
-    # 1. Attempt primary sendVideo
-    try:
-        with open(video_path, "rb") as video_file:
-            files = {"video": video_file}
-            data = {
-                "chat_id": chat_id,
-                "caption": caption,
-                "parse_mode": "Markdown",
-                "reply_markup": json.dumps(inline_keyboard)
-            }
-            logger.info("Uploading video to Telegram approval gate (sendVideo)...")
-            resp = requests.post(url_video, data=data, files=files, timeout=60)
-            if resp.status_code == 200:
-                msg_id = resp.json().get("result", {}).get("message_id")
-                logger.info(f"Telegram notification sent via sendVideo! Message ID: {msg_id}")
-                return msg_id
-            else:
-                logger.warning(
-                    f"Telegram sendVideo failed with HTTP {resp.status_code}: {resp.text}. "
-                    f"Triggering sendMessage fallback..."
-                )
-    except Exception as e:
-        logger.warning(f"Exception during Telegram sendVideo ({e}). Triggering sendMessage fallback...")
-
-    # 2. Resilient Fallback: sendMessage with direct Cloudinary video link + approval keyboard
-    logger.info("Sending approval notification via Telegram sendMessage fallback...")
-    raw_fallback = (
-        f"⚠️ *TELEGRAM VIDEO UPLOAD FALLBACK (Approval Gate)*\n\n"
-        f"Direct video upload failed or timed out. Please review the render via Cloudinary below:\n\n"
-        f"{caption}\n\n"
-        f"▶️ *Watch Full Render:* {cloudinary_url}"
-    )
-    fallback_text = (
-        raw_fallback if len(raw_fallback) <= 3900
-        else (raw_fallback[:3850].rstrip() + f"\n\n...(truncated)\n\n▶️ *Watch Full Render:* {cloudinary_url}")
-    )
-
-    payload = {
-        "chat_id": chat_id,
-        "text": fallback_text,
-        "parse_mode": "Markdown",
-        "reply_markup": json.dumps(inline_keyboard),
-        "disable_web_page_preview": False
-    }
-
-    try:
-        resp = requests.post(url_message, json=payload, timeout=30)
-        if resp.status_code == 200:
-            msg_id = resp.json().get("result", {}).get("message_id")
-            logger.info(f"Fallback approval message delivered to Telegram! Message ID: {msg_id}")
-            return msg_id
-        else:
-            logger.warning(
-                f"Fallback sendMessage with Markdown failed (HTTP {resp.status_code}: {resp.text}). "
-                f"Retrying as plain text..."
-            )
-            # Remove Markdown parse_mode in case of unescaped special characters
-            payload.pop("parse_mode", None)
-            resp2 = requests.post(url_message, json=payload, timeout=30)
-            if resp2.status_code == 200:
-                msg_id = resp2.json().get("result", {}).get("message_id")
-                logger.info(f"Plaintext fallback approval message delivered! Message ID: {msg_id}")
-                return msg_id
-            else:
-                logger.error(f"Telegram plain text fallback also failed: {resp2.text}")
-    except Exception as e:
-        logger.error(f"Failed executing Telegram sendMessage fallback: {e}")
-
-    return None
 
 
 # ------------------------------------------------------------------------------
@@ -523,13 +310,30 @@ def main():
         default="stock",
         help="Visual presentation style (stock video B-roll vs whiteboard pencil-sketch explainer)"
     )
+    parser.add_argument(
+        "--defer-notify",
+        action="store_true",
+        help="Queue in Master Sheet (QUEUED_<SLOT>) instead of sending Telegram notification immediately"
+    )
+    parser.add_argument(
+        "--slot",
+        choices=["morning", "midday", "evening", "night"],
+        default="",
+        help="Target batch notification slot (required when --defer-notify is set)"
+    )
     args = parser.parse_args()
+    if args.defer_notify and not args.slot:
+        parser.error("--slot is required when --defer-notify is enabled.")
+
     niche = args.niche
     presentation_style = args.style
+    defer_notify = args.defer_notify
+    target_slot = args.slot
     cfg = NICHE_CONFIGS[niche]
 
     logger.info(f"============================================================")
-    logger.info(f"Starting Trend Scout & Video Synthesis for: {cfg['display_name']} [Style: {presentation_style.upper()}]")
+    mode_tag = f"DEFERRED:{target_slot.upper()}" if defer_notify else "IMMEDIATE"
+    logger.info(f"Starting Trend Scout & Video Synthesis for: {cfg['display_name']} [Style: {presentation_style.upper()} | Mode: {mode_tag}]")
     logger.info(f"============================================================")
 
     # 1. Deduplication (Last 30 titles)
@@ -597,30 +401,42 @@ def main():
     duration = render_result["duration"]
     media_license_log = render_result["media_license_log"]
 
-    # 5. Upload temporary video buffer and custom cover to Cloudinary
-    cld_result = upload_temp_to_cloudinary(video_path, public_id=f"reel_{job_id}", resource_type="video")
-    public_mp4_url = cld_result["public_url"]
-    cloudinary_public_id = cld_result["public_id"]
+    render_dir = os.path.dirname(video_path)
+    try:
+        # 5. Upload temporary video buffer and custom cover to Cloudinary
+        cld_result = upload_temp_to_cloudinary(video_path, public_id=f"reel_{job_id}", resource_type="video")
+        public_mp4_url = cld_result["public_url"]
+        cloudinary_public_id = cld_result["public_id"]
 
-    cover_cld = upload_temp_to_cloudinary(cover_path, public_id=f"cover_{job_id}", resource_type="image")
-    cover_url = cover_cld["public_url"]
+        cover_cld = upload_temp_to_cloudinary(cover_path, public_id=f"cover_{job_id}", resource_type="image")
+        cover_url = cover_cld["public_url"]
 
-    # 6. Send to Telegram Mobile Gate
-    tg_msg_id = send_telegram_approval(
-        video_path=video_path,
-        job_id=job_id,
-        niche=niche,
-        title=youtube_title,
-        hook=script_hook,
-        script=full_script,
-        duration=duration,
-        license_log=media_license_log,
-        cloudinary_url=public_mp4_url,
-        caption_text=caption_text,
-        hashtags_str=hashtags_str,
-        cover_url=cover_url,
-        cta_keyword=cta_keyword
-    )
+        # 6. Send to Telegram Mobile Gate (or defer to synchronized batch notifier)
+        if defer_notify:
+            tg_msg_id = ""
+            row_status = f"QUEUED_{target_slot.upper()}"
+            logger.info(f"Deferring Telegram notification; queueing job '{job_id}' with status '{row_status}'.")
+        else:
+            tg_msg_id = send_telegram_approval(
+                video_path=video_path,
+                job_id=job_id,
+                niche=niche,
+                title=youtube_title,
+                hook=script_hook,
+                script=full_script,
+                duration=duration,
+                license_log=media_license_log,
+                cloudinary_url=public_mp4_url,
+                caption_text=caption_text,
+                hashtags_str=hashtags_str,
+                cover_url=cover_url,
+                cta_keyword=cta_keyword,
+                slot_label=target_slot
+            )
+            row_status = "PENDING_APPROVAL"
+    finally:
+        if render_dir and os.path.isdir(render_dir):
+            shutil.rmtree(render_dir, ignore_errors=True)
 
     # 7. Append Row to Master Google Sheet (Stores YouTube Title, Caption, Hashtags, Cover URL, CTA Keyword & Reply Text)
     ist_tz = timezone(timedelta(hours=5, minutes=30))
@@ -638,7 +454,7 @@ def main():
         hashtags_str,                          # 8: Visual_Card_1_Body -> Stored as Hashtags
         cover_url,                             # 9: Visual_Card_2_Title -> Stored as Cover_URL
         category_pill,                         # 10: Visual_Card_2_Body -> Stored as Category_Pill
-        "PENDING_APPROVAL",                    # 11: Status
+        row_status,                            # 11: Status (QUEUED_<SLOT> or PENDING_APPROVAL)
         str(tg_msg_id or ""),                  # 12: Telegram_Message_ID
         public_mp4_url,                        # 13: Public_MP4_URL (Cloudinary direct HTTPS)
         cloudinary_public_id,                  # 14: Cloudinary_Public_ID
@@ -648,11 +464,12 @@ def main():
         "",                                    # 18: Instagram_Media_ID (filled on approve)
         "",                                    # 19: Error_Log
         cta_keyword,                           # 20: CTA_Keyword
-        guide_reply_text                       # 21: Guide_Reply_Text
+        guide_reply_text,                      # 21: Guide_Reply_Text
+        str(duration)                          # 22: Duration_Sec
     ]
 
     append_content_schedule_row(row_data)
-    logger.info(f"[SUCCESS] Generation complete! Status: PENDING_APPROVAL for Job: {job_id}")
+    logger.info(f"[SUCCESS] Generation complete! Status: {row_status} for Job: {job_id}")
 
 
 if __name__ == "__main__":

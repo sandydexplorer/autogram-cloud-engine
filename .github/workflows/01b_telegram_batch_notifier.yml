@@ -1,0 +1,94 @@
+name: 01b Synchronized Telegram Batch Notifier
+
+on:
+  schedule:
+    # Morning Batch (Stock - all 3 niches): 07:00 AM IST
+    - cron: '30 1 * * *'
+    # Midday Batch (Whiteboard - all 3 niches): 12:00 PM IST
+    - cron: '30 6 * * *'
+    # Evening Batch (Stock - all 3 niches): 06:00 PM IST
+    - cron: '30 12 * * *'
+    # Night Batch (Stock - all 3 niches): 09:00 PM IST
+    - cron: '30 15 * * *'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Batch Slot to Dispatch Now'
+        required: true
+        default: 'morning'
+        type: choice
+        options:
+          - morning
+          - midday
+          - evening
+          - night
+          - all
+
+jobs:
+  dispatch_batch_notifications:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Lightweight Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests gspread google-auth
+
+      - name: Dispatch Synchronized 3-Niche Telegram Batch
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SELECTED_SLOT="${{ github.event.inputs.slot }}"
+          else
+            UTC_H=$(date -u +%H | sed 's/^0*//')
+            UTC_M=$(date -u +%M | sed 's/^0*//')
+            [ -z "$UTC_H" ] && UTC_H=0
+            [ -z "$UTC_M" ] && UTC_M=0
+            TOTAL_MIN=$(( UTC_H * 60 + UTC_M ))
+
+            # Wide 3-to-10-hour windows in UTC so cron queue delays never misroute a slot:
+            # 00:00 - 04:59 UTC (05:30 AM - 10:29 AM IST) -> morning
+            # 05:00 - 10:59 UTC (10:30 AM - 04:29 PM IST) -> midday
+            # 11:00 - 14:29 UTC (04:30 PM - 07:59 PM IST) -> evening
+            # 14:30 - 23:59 UTC (08:00 PM - 05:29 AM IST) -> night
+            if [ "$TOTAL_MIN" -lt 300 ]; then
+              SELECTED_SLOT="morning"
+            elif [ "$TOTAL_MIN" -lt 660 ]; then
+              SELECTED_SLOT="midday"
+            elif [ "$TOTAL_MIN" -lt 870 ]; then
+              SELECTED_SLOT="evening"
+            else
+              SELECTED_SLOT="night"
+            fi
+          fi
+          echo "Dispatching synchronized Telegram approval batch for slot: $SELECTED_SLOT"
+          set -o pipefail
+          python src/batch_notify.py --slot "$SELECTED_SLOT" 2>&1 | tee /tmp/pipeline.log
+
+      - name: Failure Doctor Diagnosis
+        if: failure()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python src/failure_doctor.py \
+            --workflow "01b_telegram_batch_notifier" \
+            --log-file "/tmp/pipeline.log" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
