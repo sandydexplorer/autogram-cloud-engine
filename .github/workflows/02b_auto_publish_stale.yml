@@ -1,0 +1,152 @@
+name: 02b Slot-Aligned Auto-Publish Safety Net
+
+on:
+  schedule:
+    # Auto-publishes any unreviewed PENDING_APPROVAL video ~35 min after its Telegram notification,
+    # landing squarely inside each best posting window (IST):
+    # Morning: 07:35 AM IST (02:05 UTC)
+    - cron: '5 2 * * *'
+    # Midday:  12:35 PM IST (07:05 UTC)
+    - cron: '5 7 * * *'
+    # Evening: 06:35 PM IST (13:05 UTC)
+    - cron: '5 13 * * *'
+    # Night:   09:35 PM IST (16:05 UTC)
+    - cron: '5 16 * * *'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Posting Slot to Auto-Publish (or stale_sweep for old unslotted posts)'
+        required: true
+        default: 'morning'
+        type: choice
+        options:
+          - morning
+          - midday
+          - evening
+          - night
+          - stale_sweep
+      max_age_hours:
+        description: 'Minimum age (hours) — only used when slot is stale_sweep'
+        required: false
+        default: '18'
+        type: string
+      dry_run:
+        description: 'Dry run (log only, do not publish)'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  auto_publish_slot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Auto-Publish Unreviewed Videos for Target Slot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+          DRIVE_ARCHIVE_FOLDER_ID: ${{ secrets.DRIVE_ARCHIVE_FOLDER_ID }}
+          DRIVE_FOLDER_INDIAN_FINANCE: ${{ secrets.DRIVE_FOLDER_INDIAN_FINANCE }}
+          DRIVE_FOLDER_AI_WORKFLOWS: ${{ secrets.DRIVE_FOLDER_AI_WORKFLOWS }}
+          DRIVE_FOLDER_DESI_FITNESS: ${{ secrets.DRIVE_FOLDER_DESI_FITNESS }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          IG_USER_ID_1: ${{ secrets.IG_USER_ID_1 }}
+          IG_ACCESS_TOKEN_1: ${{ secrets.IG_ACCESS_TOKEN_1 }}
+          IG_USER_ID_2: ${{ secrets.IG_USER_ID_2 }}
+          IG_ACCESS_TOKEN_2: ${{ secrets.IG_ACCESS_TOKEN_2 }}
+          IG_USER_ID_3: ${{ secrets.IG_USER_ID_3 }}
+          IG_ACCESS_TOKEN_3: ${{ secrets.IG_ACCESS_TOKEN_3 }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_CLIENT_ID_2: ${{ secrets.YT_CLIENT_ID_2 }}
+          YT_CLIENT_SECRET_2: ${{ secrets.YT_CLIENT_SECRET_2 }}
+          YT_REFRESH_TOKEN_1: ${{ secrets.YT_REFRESH_TOKEN_1 }}
+          YT_REFRESH_TOKEN_2: ${{ secrets.YT_REFRESH_TOKEN_2 }}
+          YT_REFRESH_TOKEN_3: ${{ secrets.YT_REFRESH_TOKEN_3 }}
+          YT_REFRESH_TOKEN_2_BACKUP: ${{ secrets.YT_REFRESH_TOKEN_2_BACKUP }}
+        run: |
+          DRY_FLAG=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DISPATCH_SLOT="${{ github.event.inputs.slot }}"
+            if [ "$DISPATCH_SLOT" = "stale_sweep" ]; then
+              MAX_AGE="${{ github.event.inputs.max_age_hours || '18' }}"
+              echo "Running stale age sweep (max_age_hours=$MAX_AGE)..."
+              set -o pipefail
+              python src/auto_publish_stale.py --max-age-hours "$MAX_AGE" $DRY_FLAG 2>&1 | tee /tmp/pipeline.log
+              exit 0
+            else
+              SELECTED_SLOT="$DISPATCH_SLOT"
+            fi
+          else
+            UTC_H=$(date -u +%H | sed 's/^0*//')
+            UTC_M=$(date -u +%M | sed 's/^0*//')
+            [ -z "$UTC_H" ] && UTC_H=0
+            [ -z "$UTC_M" ] && UTC_M=0
+            TOTAL_MIN=$(( UTC_H * 60 + UTC_M ))
+
+            # Wide UTC windows aligned with the 4 daily posting slots:
+            # 00:00 - 04:59 UTC (05:30 AM - 10:29 AM IST) -> morning (07:35 AM IST)
+            # 05:00 - 10:59 UTC (10:30 AM - 04:29 PM IST) -> midday  (12:35 PM IST)
+            # 11:00 - 14:29 UTC (04:30 PM - 07:59 PM IST) -> evening (06:35 PM IST)
+            # 14:30 - 23:59 UTC (08:00 PM - 05:29 AM IST) -> night   (09:35 PM IST)
+            if [ "$TOTAL_MIN" -lt 300 ]; then
+              SELECTED_SLOT="morning"
+            elif [ "$TOTAL_MIN" -lt 660 ]; then
+              SELECTED_SLOT="midday"
+            elif [ "$TOTAL_MIN" -lt 870 ]; then
+              SELECTED_SLOT="evening"
+            else
+              SELECTED_SLOT="night"
+            fi
+          fi
+
+          echo "Auto-publishing unreviewed PENDING_APPROVAL videos for slot: $SELECTED_SLOT"
+          set -o pipefail
+          python src/auto_publish_stale.py --slot "$SELECTED_SLOT" $DRY_FLAG 2>&1 | tee /tmp/pipeline.log
+
+      - name: Failure Doctor Diagnosis
+        if: failure()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.DRIVE_OAUTH_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_CLIENT_ID_2: ${{ secrets.YT_CLIENT_ID_2 }}
+          YT_CLIENT_SECRET_2: ${{ secrets.YT_CLIENT_SECRET_2 }}
+        run: |
+          python src/failure_doctor.py \
+            --workflow "02b_auto_publish_stale" \
+            --log-file "/tmp/pipeline.log" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"

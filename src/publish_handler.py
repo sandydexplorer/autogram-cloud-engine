@@ -372,8 +372,63 @@ def handle_action(action: str, row_id: str):
     caption_text = row[7] if len(row) > 7 and row[7] else ""
     hashtags_str = row[8] if len(row) > 8 and row[8] else ""
     cover_url = row[9] if len(row) > 9 and row[9].startswith("http") else None
+    row_status = (row[11] if len(row) > 11 else "").strip().upper()
     public_mp4_url = row[13] if len(row) > 13 else ""
     cloudinary_public_id = row[14] if len(row) > 14 else ""
+    existing_drive_id = (row[16] if len(row) > 16 else "").strip()
+    existing_yt_id = (row[17] if len(row) > 17 else "").strip()
+    existing_ig_id = (row[18] if len(row) > 18 else "").strip()
+
+    # --------------------------------------------------------------------------
+    # IDEMPOTENCY & DUPLICATE-PUBLISH GUARD
+    # --------------------------------------------------------------------------
+    ig_creds = get_token_for_niche(niche)
+    ig_user_id = (ig_creds.get("user_id") or "").strip()
+    ig_token = (ig_creds.get("access_token") or "").strip()
+    ig_configured = bool(ig_user_id and ig_token and ig_token != "INITIAL_SETUP_REQUIRED" and "your_" not in ig_token)
+
+    is_fully_published = (
+        row_status == "PUBLISHED"
+        or (bool(existing_yt_id) and (not ig_configured or bool(existing_ig_id)))
+    )
+
+    if is_fully_published:
+        logger.info(
+            f"Idempotency guard: Post_ID '{row_id}' is already PUBLISHED "
+            f"(Status={row_status}, YT={existing_yt_id}, IG={existing_ig_id}). Skipping action '{action}'."
+        )
+        yt_line = f"📺 *YouTube Shorts:* https://youtube.com/shorts/{existing_yt_id}\n" if existing_yt_id else ""
+        ig_line = f"📸 *Instagram Media ID:* `{existing_ig_id}`\n" if existing_ig_id else ""
+        send_telegram_feedback(
+            f"ℹ️ *ALREADY PUBLISHED — DUPLICATE ACTION BLOCKED*\n\n"
+            f"📌 *Niche:* `{niche}`\n"
+            f"🏷️ *Title:* *{topic_title}*\n"
+            f"🆔 *Job ID:* `{row_id}`\n\n"
+            f"This video was already posted earlier, so `{action}` was safely skipped to prevent duplicate uploads.\n"
+            f"{yt_line}{ig_line}".strip()
+        )
+        return
+
+    if row_status == "PUBLISHING" and action == "approve":
+        logger.info(f"Concurrent publish lock active for '{row_id}'; ignoring duplicate tap.")
+        send_telegram_feedback(
+            f"⏳ *PUBLISH ALREADY IN PROGRESS*\n\n"
+            f"`{row_id}` is currently being published. Ignoring duplicate tap."
+        )
+        return
+
+    if row_status in ("REJECTED", "REGENERATING", "SUPERSEDED", "EXPIRED") and action == "approve":
+        logger.info(f"Blocked 'approve' for '{row_id}' because status is '{row_status}'.")
+        send_telegram_feedback(
+            f"ℹ️ *CANNOT PUBLISH — STATUS IS {row_status}*\n\n"
+            f"🆔 *Job ID:* `{row_id}`\n"
+            f"This draft was already marked `{row_status}` and its temporary buffer is no longer active."
+        )
+        return
+
+    if row_status == "REJECTED" and action == "reject":
+        logger.info(f"Post '{row_id}' is already REJECTED; skipping duplicate reject.")
+        return
 
     # --------------------------------------------------------------------------
     # ACTION: REJECT
@@ -408,34 +463,82 @@ def handle_action(action: str, row_id: str):
         return
 
     # --------------------------------------------------------------------------
-    # ACTION: APPROVE & PUBLISH
+    # ACTION: APPROVE & PUBLISH (With Smart Resume & Cloudinary Retry)
     # --------------------------------------------------------------------------
     if action == "approve":
+        # Lock row immediately so double-clicks cannot trigger parallel double uploads
+        update_content_schedule_status(row_num, status="PUBLISHING")
         send_telegram_feedback(f"⏳ *Publishing Post:* \"{topic_title}\" to Instagram Reels & YouTube Shorts...")
 
-        # 1. Download video from Cloudinary to temp file for YT & Drive upload
+        # 1. Download video from Cloudinary to temp file (with 3x retry & HTTP status diagnostics)
+        tmp_vid_path = ""
+        last_status = None
+        last_err = ""
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp_vid:
             tmp_vid_path = tmp_vid.name
-            logger.info(f"Downloading video from Cloudinary: {public_mp4_url}")
-            r = requests.get(public_mp4_url, stream=True, timeout=60)
-            if r.status_code == 200:
-                for chunk in r.iter_content(chunk_size=65536):
-                    tmp_vid.write(chunk)
-            else:
-                raise RuntimeError(f"Could not download video from Cloudinary URL: {public_mp4_url}")
 
+        downloaded_ok = False
+        if public_mp4_url and public_mp4_url.startswith("http"):
+            for attempt in range(3):
+                try:
+                    logger.info(f"Downloading video from Cloudinary (attempt {attempt + 1}/3): {public_mp4_url}")
+                    r = requests.get(public_mp4_url, stream=True, timeout=60)
+                    last_status = r.status_code
+                    if r.status_code == 200:
+                        with open(tmp_vid_path, "wb") as f_out:
+                            for chunk in r.iter_content(chunk_size=65536):
+                                f_out.write(chunk)
+                        if os.path.exists(tmp_vid_path) and os.path.getsize(tmp_vid_path) > 2048:
+                            downloaded_ok = True
+                            break
+                        last_err = f"Downloaded file too small ({os.path.getsize(tmp_vid_path)} bytes)"
+                    elif r.status_code in (404, 410):
+                        last_err = f"HTTP {r.status_code} (Asset no longer on Cloudinary)"
+                        logger.error(f"Cloudinary returned HTTP {r.status_code} for {public_mp4_url}")
+                        break
+                    else:
+                        last_err = f"HTTP {r.status_code}: {r.text[:150]}"
+                        logger.warning(f"Cloudinary download attempt {attempt + 1}/3 failed: {last_err}")
+                except Exception as dl_err:
+                    last_err = str(dl_err)
+                    logger.warning(f"Cloudinary download attempt {attempt + 1}/3 exception: {dl_err}")
+                if attempt < 2:
+                    time.sleep(2 ** (attempt + 1))
+        else:
+            last_err = "Public_MP4_URL missing or invalid in Google Sheet"
+
+        if not downloaded_ok:
+            if os.path.exists(tmp_vid_path):
+                os.remove(tmp_vid_path)
+            expired_or_missing = last_status in (404, 410)
+            new_status = "EXPIRED" if expired_or_missing else (
+                "PARTIAL_PUBLISH" if (existing_yt_id or existing_ig_id) else "PUBLISH_FAILED"
+            )
+            update_content_schedule_status(
+                row_num,
+                status=new_status,
+                error_log=f"Cloudinary download failed: {last_err}"[:250]
+            )
+            send_telegram_feedback(
+                f"❌ *CANNOT DOWNLOAD VIDEO FOR PUBLISHING*\n\n"
+                f"📌 *Niche:* `{niche}`\n"
+                f"🏷️ *Title:* *{topic_title}*\n"
+                f"🆔 *Job ID:* `{row_id}`\n"
+                f"⚠️ *Reason:* `{last_err}`\n"
+                f"📊 *Sheet Status Updated:* `{new_status}`"
+            )
+            raise RuntimeError(f"Could not download video from Cloudinary URL ({last_err}): {public_mp4_url}")
+
+        status_committed = False
         try:
-            # 2. Instagram Reels Publish (skip if unconfigured/blank, isolated in independent try/except)
-            ig_creds = get_token_for_niche(niche)
-            ig_user_id = (ig_creds.get("user_id") or "").strip()
-            ig_token = (ig_creds.get("access_token") or "").strip()
-
-            ig_configured = bool(ig_user_id and ig_token and ig_token != "INITIAL_SETUP_REQUIRED" and "your_" not in ig_token)
-            ig_media_id = ""
+            # 2. Instagram Reels Publish (Skip if unconfigured OR already published in a prior PARTIAL_PUBLISH)
+            ig_media_id = existing_ig_id
             ig_error = ""
 
             if not ig_configured:
                 logger.warning("Instagram credentials not configured for this niche; skipping Instagram publish")
+            elif existing_ig_id:
+                logger.info(f"Smart Resume: Instagram Reel already published (ID: {existing_ig_id}); skipping duplicate IG upload.")
             else:
                 try:
                     if caption_text:
@@ -454,29 +557,33 @@ def handle_action(action: str, row_id: str):
                     logger.exception(f"Instagram publishing failed: {e_ig}")
                     ig_error = str(e_ig)
 
-            # 3. YouTube Shorts Publish (isolated in independent try/except)
-            yt_id = ""
+            # 3. YouTube Shorts Publish (Skip if already published in a prior PARTIAL_PUBLISH)
+            yt_id = existing_yt_id
             yt_error = ""
-            try:
-                tag_list = [t.replace("#", "").strip() for t in hashtags_str.split() if t.strip()]
-                yt_description = f"{caption_text}\n\n{full_script}" if caption_text else full_script
-                yt_id = publish_to_youtube_shorts(
-                    niche=niche,
-                    video_path=tmp_vid_path,
-                    title=topic_title,
-                    description=yt_description,
-                    tags=tag_list or ["Shorts", "India", niche]
-                )
-            except Exception as e_yt:
-                logger.exception(f"YouTube Shorts publishing failed: {e_yt}")
-                yt_error = str(e_yt)
+            if existing_yt_id:
+                logger.info(f"Smart Resume: YouTube Short already published (ID: {existing_yt_id}); skipping duplicate YT upload.")
+            else:
+                try:
+                    tag_list = [t.replace("#", "").strip() for t in hashtags_str.split() if t.strip()]
+                    yt_description = f"{caption_text}\n\n{full_script}" if caption_text else full_script
+                    yt_id = publish_to_youtube_shorts(
+                        niche=niche,
+                        video_path=tmp_vid_path,
+                        title=topic_title,
+                        description=yt_description,
+                        tags=tag_list or ["Shorts", "India", niche]
+                    )
+                except Exception as e_yt:
+                    logger.exception(f"YouTube Shorts publishing failed: {e_yt}")
+                    yt_error = str(e_yt)
 
-            # 4. Permanent 5 TB Google Drive Archive (OAuth 2.0 User Storage)
-            drive_id, web_view_link = "", ""
-            try:
-                drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
-            except Exception as e_drive:
-                logger.warning(f"Google Drive archiving encountered non-fatal error: {e_drive}")
+            # 4. Permanent 5 TB Google Drive Archive (Skip if already archived)
+            drive_id, web_view_link = existing_drive_id, ""
+            if not existing_drive_id:
+                try:
+                    drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
+                except Exception as e_drive:
+                    logger.warning(f"Google Drive archiving encountered non-fatal error: {e_drive}")
 
             # Determine Platform Outcomes
             # If IG was configured, it must have succeeded; if not configured, it's considered skipped/ok
@@ -497,6 +604,7 @@ def handle_action(action: str, row_id: str):
                     yt_id=yt_id,
                     ig_id=ig_media_id
                 )
+                status_committed = True
 
                 # 7. Notify Operator with Live Links
                 drive_link_str = f"[View on Drive]({web_view_link})" if web_view_link else f"`{drive_id}`"
@@ -530,6 +638,7 @@ def handle_action(action: str, row_id: str):
                     ig_id=ig_media_id,
                     error_log=err_summary
                 )
+                status_committed = True
 
                 yt_status_str = f"https://youtube.com/shorts/{yt_id}" if yt_id else f"FAILED ({yt_error[:120]})"
                 ig_status_str = f"`{ig_media_id}`" if ig_media_id else f"FAILED ({ig_error[:120]})"
@@ -564,6 +673,7 @@ def handle_action(action: str, row_id: str):
                     ig_id=ig_media_id,
                     error_log=err_summary
                 )
+                status_committed = True
                 failure_msg = (
                     f"❌ *PUBLISH FAILED ON ALL PLATFORMS*\n\n"
                     f"📌 *Niche:* `{niche}`\n"
@@ -578,11 +688,20 @@ def handle_action(action: str, row_id: str):
                 raise RuntimeError(f"Publish failed on all platforms: {err_summary}")
 
         except Exception as e:
+            if not status_committed:
+                try:
+                    update_content_schedule_status(
+                        row_num,
+                        status="PUBLISH_FAILED",
+                        error_log=f"Unexpected error: {str(e)}"[:250]
+                    )
+                except Exception as sheet_err:
+                    logger.warning(f"Could not revert PUBLISHING status on row #{row_num}: {sheet_err}")
             if "status=" not in str(e):
                 logger.exception(f"Unexpected publishing handler failure: {e}")
             raise
         finally:
-            if os.path.exists(tmp_vid_path):
+            if tmp_vid_path and os.path.exists(tmp_vid_path):
                 os.remove(tmp_vid_path)
 
 

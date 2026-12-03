@@ -43,20 +43,25 @@ CANONICAL_NICHES = ["desi_fitness", "indian_finance", "ai_workflows"]
 
 
 def _download_temp_mp4(public_mp4_url: str, job_id: str) -> Optional[str]:
-    """Downloads rendered MP4 from Cloudinary for direct Telegram sendVideo upload."""
+    """Downloads rendered MP4 from Cloudinary for direct Telegram sendVideo upload (with 1x retry)."""
     if not public_mp4_url or not public_mp4_url.startswith("http"):
         return None
     tmp_path = os.path.join(tempfile.gettempdir(), f"tg_{job_id}.mp4")
-    try:
-        resp = requests.get(public_mp4_url, stream=True, timeout=60)
-        if resp.status_code == 200:
-            with open(tmp_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=65536):
-                    f.write(chunk)
-            if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 2048:
-                return tmp_path
-    except Exception as e:
-        logger.warning(f"Could not download MP4 from Cloudinary ({public_mp4_url}): {e}")
+    for attempt in range(2):
+        try:
+            resp = requests.get(public_mp4_url, stream=True, timeout=60)
+            if resp.status_code == 200:
+                with open(tmp_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=65536):
+                        f.write(chunk)
+                if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 2048:
+                    return tmp_path
+            else:
+                logger.warning(f"Cloudinary download attempt {attempt + 1}/2 returned HTTP {resp.status_code} for {public_mp4_url}")
+        except Exception as e:
+            logger.warning(f"Cloudinary download attempt {attempt + 1}/2 error ({public_mp4_url}): {e}")
+        if attempt == 0:
+            time.sleep(2)
     if os.path.exists(tmp_path):
         os.remove(tmp_path)
     return None

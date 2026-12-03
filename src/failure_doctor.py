@@ -55,6 +55,18 @@ CRITICAL_ENV_VARS: Dict[str, List[str]] = {
         "YT_CLIENT_SECRET",
         "DRIVE_OAUTH_REFRESH_TOKEN"
     ],
+    "02b_auto_publish_stale": [
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "CLOUDINARY_CLOUD_NAME",
+        "CLOUDINARY_API_KEY",
+        "CLOUDINARY_API_SECRET",
+        "GOOGLE_SHEET_ID",
+        "GOOGLE_SERVICE_ACCOUNT_JSON",
+        "YT_CLIENT_ID",
+        "YT_CLIENT_SECRET",
+        "DRIVE_OAUTH_REFRESH_TOKEN"
+    ],
     "03_daily_engagement_digest": [
         "GEMINI_API_KEY",
         "TELEGRAM_BOT_TOKEN",

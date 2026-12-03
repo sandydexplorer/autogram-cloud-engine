@@ -18,13 +18,9 @@ import json
 import logging
 from typing import Dict, Any, Optional, List, Tuple
 
-import cloudinary
-import cloudinary.uploader
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
 import gspread
 
 logger = logging.getLogger("autogram.storage")
@@ -36,6 +32,8 @@ if not logger.handlers:
 # ------------------------------------------------------------------------------
 def init_cloudinary():
     """Initializes Cloudinary configuration from environment."""
+    import cloudinary
+
     cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME")
     api_key = os.getenv("CLOUDINARY_API_KEY")
     api_secret = os.getenv("CLOUDINARY_API_SECRET")
@@ -61,6 +59,8 @@ def upload_temp_to_cloudinary(
     required by the Instagram Graph API. Automatically detects media type
     from extension if resource_type is not explicitly specified.
     """
+    import cloudinary.uploader
+
     init_cloudinary()
 
     ext = os.path.splitext(file_path)[1].lower()
@@ -101,6 +101,7 @@ def delete_from_cloudinary(public_id: str, resource_type: Optional[str] = None) 
     if not public_id:
         return False
     try:
+        import cloudinary.uploader
         init_cloudinary()
         if not resource_type:
             if public_id.startswith("cover_") or "cover" in public_id:
@@ -192,6 +193,8 @@ def get_drive_service():
     Uses personal Google OAuth 2.0 credentials if DRIVE_OAUTH_REFRESH_TOKEN is present
     to avoid storageQuotaExceeded (0 GB quota) on Service Accounts.
     """
+    from googleapiclient.discovery import build
+
     if os.getenv("DRIVE_OAUTH_REFRESH_TOKEN"):
         try:
             creds = get_drive_oauth_credentials()
@@ -217,6 +220,8 @@ def upload_to_google_drive(
     in Google Drive using personal OAuth 2.0 credentials to eliminate storageQuotaExceeded errors.
     Returns a tuple of (file_id, web_view_link).
     """
+    from googleapiclient.http import MediaFileUpload
+
     drive_service = get_drive_service()
 
     env_map = {

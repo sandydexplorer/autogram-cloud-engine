@@ -465,7 +465,8 @@ def main():
         "",                                    # 19: Error_Log
         cta_keyword,                           # 20: CTA_Keyword
         guide_reply_text,                      # 21: Guide_Reply_Text
-        str(duration)                          # 22: Duration_Sec
+        str(duration),                         # 22: Duration_Sec
+        target_slot                            # 23: Batch_Slot (morning|midday|evening|night)
     ]
 
     append_content_schedule_row(row_data)
