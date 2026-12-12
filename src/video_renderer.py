@@ -401,49 +401,178 @@ async def _generate_edge_tts_audio(text: str, voice: str, output_audio_path: str
             raise RuntimeError(f"Fatal voice synthesis error: {gtts_err}") from gtts_err
 
 
-def synthesize_copyright_free_ambient(duration_sec: float, output_wav_path: str):
+def synthesize_copyright_free_ambient(
+    duration_sec: float,
+    output_wav_path: str,
+    niche: str = "indian_finance",
+    scene_interval_sec: float = 3.8
+):
     """
-    Synthesizes a smooth, warm harmonic pad using NumPy/SciPy.
-    Pure mathematical sine waves (432Hz harmonic tuning) guarantee 0% Content ID or Copyright risk.
+    Synthesizes a niche-matched, rhythmic, 100% copyright-free background groove + subtle
+    hook/transition SFX using NumPy/SciPy (0% Content ID risk across YouTube & Instagram):
+    - indian_finance: 98 BPM warm lo-fi / fintech pulse + minor-7th progression
+    - ai_workflows: 114 BPM modern futuristic synthwave pulse + fifths pad + shimmer
+    - desi_fitness: 124 BPM energetic workout beat + octave bass + crisp rhythm
     """
     sample_rate = 44100
-    t = np.linspace(0, duration_sec, int(sample_rate * duration_sec), endpoint=False)
+    n_samples = max(int(sample_rate * duration_sec), sample_rate)
+    t = np.linspace(0, duration_sec, n_samples, endpoint=False)
 
-    f0, f1, f2, f3 = 108.0, 216.0, 324.0, 432.0
+    niche_profiles = {
+        "indian_finance": {
+            "bpm": 98.0,
+            "chords": [
+                (130.81, 155.56, 196.00, 233.08),  # Cm7
+                (174.61, 207.65, 261.63, 311.13),  # Fm7
+                (103.83, 130.81, 155.56, 196.00),  # Abmaj7
+                (123.47, 146.83, 174.61, 246.94),  # G7-ish warmth
+            ],
+            "kick_gain": 0.42,
+            "hat_gain": 0.08,
+            "arp_gain": 0.14,
+            "pad_gain": 0.30,
+        },
+        "ai_workflows": {
+            "bpm": 114.0,
+            "chords": [
+                (146.83, 220.00, 293.66, 349.23),  # Dm9
+                (116.54, 174.61, 233.08, 293.66),  # Bbmaj7
+                (130.81, 196.00, 261.63, 329.63),  # Cmaj
+                (110.00, 164.81, 220.00, 261.63),  # Am
+            ],
+            "kick_gain": 0.48,
+            "hat_gain": 0.12,
+            "arp_gain": 0.18,
+            "pad_gain": 0.28,
+        },
+        "desi_fitness": {
+            "bpm": 124.0,
+            "chords": [
+                (164.81, 196.00, 246.94, 329.63),  # Em
+                (130.81, 164.81, 196.00, 261.63),  # C
+                (196.00, 246.94, 293.66, 392.00),  # G
+                (146.83, 185.00, 220.00, 293.66),  # D
+            ],
+            "kick_gain": 0.56,
+            "hat_gain": 0.14,
+            "arp_gain": 0.16,
+            "pad_gain": 0.25,
+        }
+    }
+    prof = niche_profiles.get(niche, niche_profiles["indian_finance"])
+    bpm = prof["bpm"]
+    beat_sec = 60.0 / bpm
+    bar_sec = beat_sec * 4.0
 
-    lfo1 = 0.5 + 0.5 * np.sin(2 * np.pi * 0.1 * t)
-    lfo2 = 0.5 + 0.5 * np.cos(2 * np.pi * 0.05 * t)
+    # 1. Warm Chord Pad + Rhythmic Sidechain Ducking on Beats
+    beat_phase = np.mod(t, beat_sec) / beat_sec
+    sidechain_duck = 0.65 + 0.35 * np.minimum(beat_phase * 2.5, 1.0)
+    bar_idx = np.floor(t / bar_sec).astype(np.int32) % 4
+
+    pad_left = np.zeros(n_samples, dtype=np.float32)
+    pad_right = np.zeros(n_samples, dtype=np.float32)
+    arp_signal = np.zeros(n_samples, dtype=np.float32)
+
+    sub_step = beat_sec / 2.0
+    arp_step_idx = np.floor(t / sub_step).astype(np.int32) % 4
+    arp_env = np.exp(-np.mod(t, sub_step) * 14.0)
+
+    for c_idx, chord in enumerate(prof["chords"]):
+        mask = (bar_idx == c_idx)
+        if not np.any(mask):
+            continue
+        t_c = t[mask]
+        pad_l = (
+            0.40 * np.sin(2 * np.pi * chord[0] * t_c)
+            + 0.28 * np.sin(2 * np.pi * chord[1] * t_c + 0.25)
+            + 0.20 * np.sin(2 * np.pi * chord[2] * t_c + 0.55)
+            + 0.12 * np.sin(2 * np.pi * chord[3] * t_c)
+        )
+        pad_r = (
+            0.40 * np.sin(2 * np.pi * chord[0] * t_c)
+            + 0.28 * np.sin(2 * np.pi * chord[1] * t_c - 0.25)
+            + 0.20 * np.sin(2 * np.pi * chord[2] * t_c - 0.55)
+            + 0.12 * np.sin(2 * np.pi * chord[3] * t_c)
+        )
+        pad_left[mask] = pad_l
+        pad_right[mask] = pad_r
+
+        # Arpeggio notes cycling through chord tones on 8th-notes
+        steps_m = arp_step_idx[mask]
+        arp_freq = np.zeros_like(t_c)
+        for tone_i in range(4):
+            arp_freq[steps_m == tone_i] = chord[tone_i] * 2.0
+        arp_signal[mask] = np.sin(2 * np.pi * arp_freq * t_c) * arp_env[mask]
+
+    # 2. Soft Punchy Sub-Kick Pulse & Crisp Off-Beat Hi-Hat
+    t_beat = np.mod(t, beat_sec)
+    kick_env = np.exp(-t_beat * 22.0)
+    kick_freq = 44.0 + 75.0 * np.exp(-t_beat * 40.0)
+    kick = np.sin(2 * np.pi * kick_freq * t_beat) * kick_env
+
+    # Deterministic filtered noise hi-hat on 8th-note offbeats
+    rng = np.random.default_rng(seed=42)
+    white_noise = rng.uniform(-1.0, 1.0, size=n_samples).astype(np.float32)
+    # Simple high-pass difference filter for crisp hat texture
+    hp_noise = np.diff(white_noise, prepend=0.0) * 0.5
+    offbeat_t = np.mod(t + sub_step, beat_sec)
+    hat_env = np.exp(-offbeat_t * 55.0) * (offbeat_t < 0.08)
+    hihat = hp_noise * hat_env
+
+    # 3. Subtle Hook Chime at 0.0s & Soft Scene Transition Pop/Whoosh at Scene Cuts
+    sfx_track = np.zeros(n_samples, dtype=np.float32)
+    hook_len = min(int(0.6 * sample_rate), n_samples)
+    t_hook = t[:hook_len]
+    hook_chime = (
+        0.5 * np.sin(2 * np.pi * 523.25 * t_hook)
+        + 0.5 * np.sin(2 * np.pi * 783.99 * t_hook)
+    ) * np.exp(-t_hook * 7.5)
+    sfx_track[:hook_len] += hook_chime * 0.45
+
+    if scene_interval_sec and scene_interval_sec > 1.5:
+        cut_time = scene_interval_sec
+        pop_samples = int(0.14 * sample_rate)
+        while cut_time < duration_sec - 1.0:
+            idx_start = int(cut_time * sample_rate)
+            idx_end = min(idx_start + pop_samples, n_samples)
+            seg_len = idx_end - idx_start
+            if seg_len > 100:
+                t_seg = np.linspace(0, seg_len / float(sample_rate), seg_len, endpoint=False)
+                swish = hp_noise[idx_start:idx_end] * np.sin(np.pi * np.linspace(0, 1, seg_len))
+                soft_pop = np.sin(2 * np.pi * (320.0 - 160.0 * (t_seg / 0.14)) * t_seg) * np.exp(-t_seg * 26.0)
+                sfx_track[idx_start:idx_end] += (0.20 * swish + 0.18 * soft_pop)
+            cut_time += scene_interval_sec
 
     wave_left = (
-        0.35 * np.sin(2 * np.pi * f0 * t) +
-        0.25 * np.sin(2 * np.pi * f1 * t + 0.2) * lfo1 +
-        0.20 * np.sin(2 * np.pi * f2 * t + 0.5) * lfo2 +
-        0.15 * np.sin(2 * np.pi * f3 * t)
+        prof["pad_gain"] * pad_left * sidechain_duck
+        + prof["kick_gain"] * kick
+        + prof["hat_gain"] * hihat
+        + prof["arp_gain"] * arp_signal * 0.85
+        + sfx_track
     )
-
     wave_right = (
-        0.35 * np.sin(2 * np.pi * f0 * t) +
-        0.25 * np.sin(2 * np.pi * f1 * t - 0.2) * lfo2 +
-        0.20 * np.sin(2 * np.pi * f2 * t - 0.5) * lfo1 +
-        0.15 * np.sin(2 * np.pi * f3 * t)
+        prof["pad_gain"] * pad_right * sidechain_duck
+        + prof["kick_gain"] * kick
+        + prof["hat_gain"] * hihat
+        + prof["arp_gain"] * arp_signal * 1.0
+        + sfx_track
     )
 
-    fade_in_len = int(sample_rate * 2.0)
-    fade_out_len = int(sample_rate * 3.0)
-    fade_in = np.linspace(0, 1, fade_in_len)
-    fade_out = np.linspace(1, 0, fade_out_len)
+    fade_in_len = min(int(sample_rate * 0.8), n_samples // 4)
+    fade_out_len = min(int(sample_rate * 2.5), n_samples // 4)
+    envelope = np.ones(n_samples, dtype=np.float32)
+    if fade_in_len > 0:
+        envelope[:fade_in_len] = np.linspace(0, 1, fade_in_len)
+    if fade_out_len > 0:
+        envelope[-fade_out_len:] = np.linspace(1, 0, fade_out_len)
 
-    envelope = np.ones(len(t))
-    envelope[:fade_in_len] = fade_in
-    envelope[-fade_out_len:] = fade_out
+    wave_left *= envelope
+    wave_right *= envelope
 
-    wave_left = wave_left * envelope
-    wave_right = wave_right * envelope
-
-    # Scaled to subtle background volume (-26dB approx 0.05 max amplitude)
-    max_amp = 0.05
-    stereo = np.column_stack((wave_left * max_amp, wave_right * max_amp))
-    audio_int16 = (stereo * 32767).astype(np.int16)
+    peak = max(float(np.max(np.abs(wave_left))), float(np.max(np.abs(wave_right))), 1e-5)
+    max_amp = 0.65
+    stereo = np.column_stack(((wave_left / peak) * max_amp, (wave_right / peak) * max_amp))
+    audio_int16 = np.clip(stereo * 32767, -32768, 32767).astype(np.int16)
 
     wavfile.write(output_wav_path, sample_rate, audio_int16)
 
@@ -1708,7 +1837,7 @@ def _generate_whiteboard_scene_clip(
     callout_str = section_label if section_label else (f"#{scene_num}" if scene_num > 0 else "KEY CONCEPT")
     badge_text = f"{callout_str} • {category_pill or 'EXPLAINER'}".upper()
 
-    pill_w = len(badge_text) * 22 + 50
+    pill_w = min(len(badge_text) * 22 + 50, 980)
     pill_x1 = (width - pill_w) // 2
     pill_y1 = 170
     pill_x2 = pill_x1 + pill_w
@@ -1879,14 +2008,20 @@ def render_video(
     target_video_duration = audio_duration + 0.5
     logger.info(f"Audio Duration: {audio_duration:.2f}s | Target Video Duration: {target_video_duration:.2f}s | Style: {style}")
 
-    # 2. Copyright-free ambient audio synthesis
-    synthesize_copyright_free_ambient(target_video_duration + 1.0, ambient_audio_path)
+    # Narrative beat grouping: 6.8s for whiteboard sketch reveals, 3.8s for stock cuts
+    clip_slice_duration = 6.8 if style == "whiteboard" else 3.8
+
+    # 2. Niche-matched copyright-free rhythmic BGM + transition SFX synthesis
+    synthesize_copyright_free_ambient(
+        target_video_duration + 1.0,
+        ambient_audio_path,
+        niche=niche,
+        scene_interval_sec=clip_slice_duration
+    )
 
     # 3. Assemble Scenes (Stock B-roll or Whiteboard Pencil Sketch)
     license_records = []
     processed_clips = []
-    # Narrative beat grouping: 6.8s for whiteboard sketch reveals, 3.8s for stock cuts
-    clip_slice_duration = 6.8 if style == "whiteboard" else 3.8
 
     # Calculate exact number of scenes required so video track strictly covers audio_duration + 0.5s
     needed_clips_count = max(math.ceil(target_video_duration / clip_slice_duration), 6)
@@ -1910,7 +2045,8 @@ def render_video(
         query = queries_to_use[idx]
         clip_path = os.path.join(out_dir, f"scene_{idx}.mp4")
         if style == "whiteboard":
-            card = visual_cards[idx % len(visual_cards)] if visual_cards else {}
+            raw_card = visual_cards[idx % len(visual_cards)] if visual_cards else {}
+            card = raw_card if isinstance(raw_card, dict) else {}
             sec_label = card.get("title")
             call_text = card.get("body")
             if not sec_label:
@@ -1969,7 +2105,7 @@ def render_video(
 
     escaped_ass = ass_sub_path.replace("\\", "/").replace(":", "\\:")
     vf_chain = f"[0:v]ass='{escaped_ass}'[v_out]"
-    af_chain = "[1:a]volume=1.0[a_voice];[2:a]volume=0.05[a_amb];[a_voice][a_amb]amix=inputs=2:duration=first:dropout_transition=2[a_out]"
+    af_chain = "[1:a]volume=1.0[a_voice];[2:a]volume=0.14[a_amb];[a_voice][a_amb]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]"
 
     ffmpeg_cmd = [
         "ffmpeg", "-y",

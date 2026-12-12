@@ -27,7 +27,8 @@ from storage_utils import (
     get_last_30_titles,
     append_content_schedule_row,
     upload_temp_to_cloudinary,
-    get_master_spreadsheet
+    get_master_spreadsheet,
+    has_today_slot_entry
 )
 from video_renderer import render_video
 try:
@@ -321,6 +322,11 @@ def main():
         default="",
         help="Target batch notification slot (required when --defer-notify is set)"
     )
+    parser.add_argument(
+        "--skip-if-exists",
+        action="store_true",
+        help="Skip rendering if today (IST) already has an active row for (niche, slot)"
+    )
     args = parser.parse_args()
     if args.defer_notify and not args.slot:
         parser.error("--slot is required when --defer-notify is enabled.")
@@ -330,6 +336,10 @@ def main():
     defer_notify = args.defer_notify
     target_slot = args.slot
     cfg = NICHE_CONFIGS[niche]
+
+    if args.skip_if_exists and target_slot and has_today_slot_entry(niche, target_slot):
+        logger.info(f"[SKIP] Today already has an active entry for ({niche}, {target_slot}). Skipping duplicate render.")
+        return
 
     logger.info(f"============================================================")
     mode_tag = f"DEFERRED:{target_slot.upper()}" if defer_notify else "IMMEDIATE"
@@ -415,6 +425,7 @@ def main():
         if defer_notify:
             tg_msg_id = ""
             row_status = f"QUEUED_{target_slot.upper()}"
+            notified_utc_str = ""
             logger.info(f"Deferring Telegram notification; queueing job '{job_id}' with status '{row_status}'.")
         else:
             tg_msg_id = send_telegram_approval(
@@ -434,6 +445,7 @@ def main():
                 slot_label=target_slot
             )
             row_status = "PENDING_APPROVAL"
+            notified_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     finally:
         if render_dir and os.path.isdir(render_dir):
             shutil.rmtree(render_dir, ignore_errors=True)
@@ -466,7 +478,8 @@ def main():
         cta_keyword,                           # 20: CTA_Keyword
         guide_reply_text,                      # 21: Guide_Reply_Text
         str(duration),                         # 22: Duration_Sec
-        target_slot                            # 23: Batch_Slot (morning|midday|evening|night)
+        target_slot,                           # 23: Batch_Slot (morning|midday|evening|night)
+        notified_utc_str                       # 24: Notified_UTC
     ]
 
     append_content_schedule_row(row_data)

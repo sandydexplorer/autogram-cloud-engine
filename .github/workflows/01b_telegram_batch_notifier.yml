@@ -75,9 +75,9 @@ jobs:
               SELECTED_SLOT="night"
             fi
           fi
-          echo "Dispatching synchronized Telegram approval batch for slot: $SELECTED_SLOT"
+          echo "Dispatching synchronized Telegram approval batch for slot: $SELECTED_SLOT (with catch-up)"
           set -o pipefail
-          python src/batch_notify.py --slot "$SELECTED_SLOT" 2>&1 | tee /tmp/pipeline.log
+          python src/batch_notify.py --slot "$SELECTED_SLOT" --catch-up 2>&1 | tee /tmp/pipeline.log
 
       - name: Failure Doctor Diagnosis
         if: failure()

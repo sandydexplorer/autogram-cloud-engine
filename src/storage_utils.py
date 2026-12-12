@@ -319,9 +319,10 @@ def update_content_schedule_status(
     yt_id: str = "",
     ig_id: str = "",
     error_log: str = "",
-    telegram_msg_id: str = ""
+    telegram_msg_id: str = "",
+    notified_utc: str = ""
 ):
-    """Updates status, Telegram message ID, and platform IDs on a given row."""
+    """Updates status, Telegram message ID, Notified_UTC, and platform IDs on a given row."""
     sh = get_master_spreadsheet()
     ws = sh.worksheet("Content_Schedule")
 
@@ -337,6 +338,8 @@ def update_content_schedule_status(
         ws.update_cell(row_number, 19, ig_id)
     if error_log:
         ws.update_cell(row_number, 20, error_log)
+    if notified_utc:
+        ws.update_cell(row_number, 25, notified_utc)
 
 
 def get_queued_rows_for_slot(
@@ -378,6 +381,37 @@ def get_queued_rows_for_slot(
             superseded_row_numbers.append(older["row_number"])
 
     return selected_rows, superseded_row_numbers
+
+
+def has_today_slot_entry(niche: str, slot: str) -> bool:
+    """
+    Returns True if Content_Schedule already has an active row from today (IST) for (niche, slot).
+    Prevents duplicate renders when backup pre-render crons run.
+    """
+    from datetime import datetime, timezone, timedelta
+    ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    today_prefix = ist_now.strftime("%Y-%m-%d")
+    slot_clean = (slot or "").strip().lower()
+    queued_status = f"QUEUED_{slot_clean.upper()}"
+    active_statuses = {queued_status, "PENDING_APPROVAL", "PUBLISHING", "PUBLISHED", "PARTIAL_PUBLISH"}
+
+    try:
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Content_Schedule")
+        all_values = ws.get_all_values()
+        for row in all_values[1:]:
+            if len(row) < 12:
+                continue
+            row_ts = row[1].strip()
+            row_niche = row[2].strip()
+            row_status = row[11].strip().upper()
+            row_slot = row[23].strip().lower() if len(row) > 23 else ""
+            if row_niche == niche and today_prefix in row_ts and row_status in active_statuses:
+                if row_slot == slot_clean or row_status == queued_status:
+                    return True
+    except Exception as e:
+        logger.warning(f"Could not check existing today slot entry for ({niche}, {slot}): {e}")
+    return False
 
 
 def get_token_for_niche(niche: str) -> Dict[str, str]:

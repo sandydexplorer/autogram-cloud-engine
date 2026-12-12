@@ -15,6 +15,7 @@ import time
 import argparse
 import logging
 import tempfile
+from datetime import datetime, timezone
 from typing import List, Optional
 
 import requests
@@ -67,9 +68,10 @@ def _download_temp_mp4(public_mp4_url: str, job_id: str) -> Optional[str]:
     return None
 
 
-def notify_slot(slot: str) -> int:
+def notify_slot(slot: str, quiet_if_empty: bool = False) -> int:
     """
     Sends Telegram notifications simultaneously for all niches queued in `slot`.
+    When quiet_if_empty=True (catch-up check for earlier slots), skips Telegram warning if empty.
     Returns the number of videos notified.
     """
     slot_clean = slot.strip().lower()
@@ -84,11 +86,12 @@ def notify_slot(slot: str) -> int:
 
     if not selected_rows:
         logger.warning(f"No QUEUED_{slot_clean.upper()} rows found in Content_Schedule.")
-        send_telegram_banner(
-            f"⚠️ *{SLOT_DISPLAY.get(slot_clean, slot_clean.upper())}*\n\n"
-            f"No pre-rendered videos were found in the queue (`QUEUED_{slot_clean.upper()}`). "
-            f"Check the 04:17 AM pre-render workflow logs on GitHub Actions."
-        )
+        if not quiet_if_empty:
+            send_telegram_banner(
+                f"⚠️ *{SLOT_DISPLAY.get(slot_clean, slot_clean.upper())}*\n\n"
+                f"No pre-rendered videos were found in the queue (`QUEUED_{slot_clean.upper()}`). "
+                f"Check the 04:17 AM pre-render workflow logs on GitHub Actions."
+            )
         return 0
 
     found_niches = {item["values"][2].strip() for item in selected_rows if len(item["values"]) > 2}
@@ -143,10 +146,12 @@ def notify_slot(slot: str) -> int:
                 slot_label=slot_clean
             )
 
+            notified_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             update_content_schedule_status(
                 row_number=row_num,
                 status="PENDING_APPROVAL",
-                telegram_msg_id=str(tg_msg_id or "")
+                telegram_msg_id=str(tg_msg_id or ""),
+                notified_utc=notified_utc_str
             )
             logger.info(f"Notified & moved row #{row_num} ({niche} / {job_id}) to PENDING_APPROVAL (msg_id={tg_msg_id}).")
             sent_count += 1
@@ -166,16 +171,32 @@ def main():
         required=True,
         help="Target batch slot to dispatch to Telegram"
     )
+    parser.add_argument(
+        "--catch-up",
+        action="store_true",
+        help="Also dispatch any earlier overdue slots still sitting in QUEUED_<SLOT>"
+    )
     args = parser.parse_args()
 
-    slots_to_run: List[str] = (
-        ["morning", "midday", "evening", "night"] if args.slot == "all" else [args.slot]
-    )
+    slot_order = ["morning", "midday", "evening", "night"]
+    if args.slot == "all":
+        slots_to_run = slot_order
+        primary_slot = ""
+    elif args.catch_up:
+        end_idx = slot_order.index(args.slot)
+        slots_to_run = slot_order[:end_idx + 1]
+        primary_slot = args.slot
+    else:
+        slots_to_run = [args.slot]
+        primary_slot = args.slot
 
     total_sent = 0
     for s in slots_to_run:
-        logger.info(f"=== Dispatching Telegram Batch for Slot: {s.upper()} ===")
-        total_sent += notify_slot(s)
+        is_catchup_earlier = bool(primary_slot and s != primary_slot)
+        logger.info(f"=== Dispatching Telegram Batch for Slot: {s.upper()} (catchup_earlier={is_catchup_earlier}) ===")
+        total_sent += notify_slot(s, quiet_if_empty=is_catchup_earlier)
+        if is_catchup_earlier:
+            time.sleep(1.5)
 
     logger.info(f"[DONE] Batch notifier completed. Total videos delivered to Telegram: {total_sent}")
 

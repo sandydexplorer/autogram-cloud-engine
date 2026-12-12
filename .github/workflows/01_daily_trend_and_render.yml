@@ -2,9 +2,11 @@ name: 01 Daily Off-Peak Pre-Render Engine
 
 on:
   schedule:
-    # Off-peak global low-traffic window: 04:17 AM IST (22:47 UTC)
-    # Odd minute (:47) avoids :00/:30 GitHub Actions cron traffic spikes and finishes ~2.5h before 07:00 AM IST.
+    # Primary off-peak global low-traffic window: 04:17 AM IST (22:47 UTC)
     - cron: '47 22 * * *'
+    # Backup safety cron: 05:53 AM IST (00:23 UTC) — idempotently skips already-rendered slots,
+    # and automatically rescues any slot missed or delayed by GitHub Actions before 07:00 AM IST.
+    - cron: '23 0 * * *'
   workflow_dispatch:
     inputs:
       niche:
@@ -106,7 +108,7 @@ jobs:
             echo "[PRE-RENDER] Niche: $NICHE | Slot: $SLOT_NAME | Style: $STYLE_NAME"
             echo "============================================================"
             set -o pipefail
-            if ! python src/trend_and_render.py --niche "$NICHE" --style "$STYLE_NAME" --defer-notify --slot "$SLOT_NAME" 2>&1 | tee -a /tmp/pipeline.log; then
+            if ! python src/trend_and_render.py --niche "$NICHE" --style "$STYLE_NAME" --defer-notify --slot "$SLOT_NAME" --skip-if-exists 2>&1 | tee -a /tmp/pipeline.log; then
               echo "[ERROR] Slot '$SLOT_NAME' failed for niche '$NICHE'." | tee -a /tmp/pipeline.log
               FAILED=1
             fi

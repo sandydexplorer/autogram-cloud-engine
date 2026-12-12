@@ -22,12 +22,15 @@ from typing import Dict, Any, Optional, List, Tuple
 from storage_utils import (
     find_row_by_post_id,
     update_content_schedule_status,
+    upload_temp_to_cloudinary,
     delete_from_cloudinary,
     upload_to_google_drive,
     archive_to_google_drive,
     get_token_for_niche,
     get_master_spreadsheet
 )
+
+STORY_TEASER_SLOTS = {"midday", "night"}
 
 logger = logging.getLogger("autogram.publisher")
 if not logger.handlers:
@@ -116,6 +119,182 @@ def publish_to_instagram_reels(
         raise RuntimeError(f"Instagram Reel Media ID missing in publish response: {pub_resp.text}")
     logger.info(f"[SUCCESS] Reel published live on Instagram! Media ID: {ig_media_id}")
     return ig_media_id
+
+
+def _build_story_teaser_image(
+    cover_url: Optional[str],
+    topic_title: str,
+    cta_keyword: str,
+    niche: str,
+    out_path: str
+) -> bool:
+    """
+    Generates a clean 1080x1920 Story teaser card overlaid on the Reel cover image:
+    - Top banner: 'NEW REEL JUST DROPPED'
+    - Bottom CTA pill: 'COMMENT <CTA_KEYWORD> ON MY NEW REEL'
+    Falls back cleanly to False if Pillow is unavailable.
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        logger.warning("Pillow not available for Story teaser overlay.")
+        return False
+
+    width, height = 1080, 1920
+    canvas = None
+    if cover_url and cover_url.startswith("http"):
+        try:
+            r = requests.get(cover_url, timeout=20)
+            if r.status_code == 200 and len(r.content) > 1024:
+                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp_cov:
+                    tmp_cov.write(r.content)
+                    tmp_cov_path = tmp_cov.name
+                try:
+                    canvas = Image.open(tmp_cov_path).convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+                finally:
+                    if os.path.exists(tmp_cov_path):
+                        os.remove(tmp_cov_path)
+        except Exception as e:
+            logger.warning(f"Could not download cover image for Story teaser ({e}); using clean branded backdrop.")
+
+    if canvas is None:
+        canvas = Image.new("RGBA", (width, height), (15, 23, 42, 255))
+
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    accent_map = {
+        "indian_finance": (16, 185, 129, 240),
+        "ai_workflows": (59, 130, 246, 240),
+        "desi_fitness": (249, 115, 22, 240),
+    }
+    accent = accent_map.get(niche, (16, 185, 129, 240))
+
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    font_lg = None
+    font_md = None
+    for fp in font_paths:
+        if os.path.exists(fp):
+            font_lg = ImageFont.truetype(fp, 44)
+            font_md = ImageFont.truetype(fp, 34)
+            break
+    if font_lg is None:
+        font_lg = ImageFont.load_default()
+        font_md = ImageFont.load_default()
+
+    # Top announcement pill
+    draw.rounded_rectangle([140, 170, 940, 265], radius=24, fill=accent)
+    draw.text((540, 217), "NEW REEL JUST DROPPED", font=font_lg, fill=(255, 255, 255, 255), anchor="mm")
+
+    # Bottom interactive-style prompt banner (drives viewers directly to the new Reel)
+    draw.rounded_rectangle([80, 1520, 1000, 1740], radius=28, fill=(15, 23, 42, 235), outline=accent, width=5)
+    kw = (cta_keyword or "GUIDE").strip().upper()
+    draw.text((540, 1595), f"COMMENT '{kw}' ON THE NEW REEL", font=font_lg, fill=(250, 204, 21, 255), anchor="mm")
+    draw.text((540, 1675), "TAP PROFILE ABOVE TO WATCH NOW", font=font_md, fill=(226, 232, 240, 255), anchor="mm")
+
+    composed = Image.alpha_composite(canvas, overlay).convert("RGB")
+    composed.save(out_path, quality=92)
+    return True
+
+
+def publish_to_instagram_story_teaser(
+    ig_user_id: str,
+    access_token: str,
+    row_id: str,
+    niche: str,
+    topic_title: str,
+    cta_keyword: str,
+    cover_url: Optional[str] = None
+) -> str:
+    """
+    Publishes a crisp 1080x1920 Story teaser card via Meta Graph API v21.0 (media_type=STORIES)
+    using the Reel's cover image with a CTA overlay, then purges the temporary Cloudinary upload.
+    """
+    ig_user_id = (ig_user_id or "").strip()
+    access_token = (access_token or "").strip()
+    if not ig_user_id or not access_token:
+        return ""
+
+    tmp_story_path = os.path.join(tempfile.gettempdir(), f"story_{row_id}.jpg")
+    story_cld_public_id = ""
+    story_image_url = cover_url or ""
+
+    try:
+        built_card = _build_story_teaser_image(cover_url, topic_title, cta_keyword, niche, tmp_story_path)
+        if built_card and os.path.exists(tmp_story_path):
+            cld_story = upload_temp_to_cloudinary(
+                tmp_story_path,
+                public_id=f"story_{row_id}",
+                resource_type="image"
+            )
+            story_image_url = cld_story.get("public_url", "") or story_image_url
+            story_cld_public_id = cld_story.get("public_id", "")
+
+        if not story_image_url:
+            logger.warning("No Story teaser image URL available; skipping Story publish.")
+            return ""
+
+        create_url = f"https://graph.facebook.com/v21.0/{ig_user_id}/media"
+        payload = {
+            "media_type": "STORIES",
+            "image_url": story_image_url,
+            "access_token": access_token
+        }
+        resp = requests.post(create_url, data=payload, timeout=45)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Story container creation failed: {resp.text}")
+
+        container_id = resp.json().get("id")
+        if not container_id:
+            raise RuntimeError(f"Story container ID missing: {resp.text}")
+
+        status_url = f"https://graph.facebook.com/v21.0/{container_id}"
+        status_params = {"fields": "status_code,status", "access_token": access_token}
+        for _ in range(12):
+            time.sleep(3)
+            st_resp = requests.get(status_url, params=status_params, timeout=30)
+            if st_resp.status_code == 200:
+                code = st_resp.json().get("status_code", "")
+                if code == "FINISHED":
+                    break
+                if code in ("ERROR", "EXPIRED"):
+                    raise RuntimeError(f"Story container failed with {code}: {st_resp.text}")
+
+        pub_url = f"https://graph.facebook.com/v21.0/{ig_user_id}/media_publish"
+        pub_resp = requests.post(pub_url, data={"creation_id": container_id, "access_token": access_token}, timeout=45)
+        if pub_resp.status_code != 200:
+            raise RuntimeError(f"Story publish failed: {pub_resp.text}")
+
+        story_id = pub_resp.json().get("id", "")
+        logger.info(f"[SUCCESS] Published Instagram Story teaser! Story ID: {story_id}")
+        return story_id
+    finally:
+        if os.path.exists(tmp_story_path):
+            os.remove(tmp_story_path)
+        if story_cld_public_id:
+            delete_from_cloudinary(story_cld_public_id, resource_type="image")
+
+
+def post_instagram_initial_comment(
+    ig_media_id: str,
+    access_token: str,
+    cta_keyword: str
+) -> str:
+    """Posts an engaging initial CTA comment on the newly published Reel to spark comment triggers."""
+    if not ig_media_id or not access_token:
+        return ""
+    kw = (cta_keyword or "GUIDE").strip().upper()
+    comment_text = f"Comment '{kw}' below and I'll send you the exact step-by-step guide! 👇🔥"
+    url = f"https://graph.facebook.com/v21.0/{ig_media_id}/comments"
+    resp = requests.post(url, data={"message": comment_text, "access_token": access_token}, timeout=30)
+    if resp.status_code != 200:
+        raise RuntimeError(f"IG initial comment failed ({resp.status_code}): {resp.text}")
+    comment_id = resp.json().get("id", "")
+    logger.info(f"Posted initial CTA comment '{kw}' on IG Reel {ig_media_id} (Comment ID: {comment_id}).")
+    return comment_id
 
 
 # ------------------------------------------------------------------------------
@@ -378,6 +557,8 @@ def handle_action(action: str, row_id: str):
     existing_drive_id = (row[16] if len(row) > 16 else "").strip()
     existing_yt_id = (row[17] if len(row) > 17 else "").strip()
     existing_ig_id = (row[18] if len(row) > 18 else "").strip()
+    cta_keyword = (row[20] if len(row) > 20 and row[20] else "GUIDE").strip().upper()
+    row_slot = (row[23] if len(row) > 23 else "").strip().lower()
 
     # --------------------------------------------------------------------------
     # IDEMPOTENCY & DUPLICATE-PUBLISH GUARD
@@ -579,10 +760,12 @@ def handle_action(action: str, row_id: str):
 
             # 4. Permanent 5 TB Google Drive Archive (Skip if already archived)
             drive_id, web_view_link = existing_drive_id, ""
+            drive_error = ""
             if not existing_drive_id:
                 try:
                     drive_id, web_view_link = upload_to_google_drive(tmp_vid_path, niche, f"{row_id}.mp4")
                 except Exception as e_drive:
+                    drive_error = str(e_drive)
                     logger.warning(f"Google Drive archiving encountered non-fatal error: {e_drive}")
 
             # Determine Platform Outcomes
@@ -591,6 +774,34 @@ def handle_action(action: str, row_id: str):
             yt_ok = bool(yt_id)
 
             if ig_ok and yt_ok:
+                # 4b. Smart Story Teaser (Peak slots: midday & night) + Initial CTA Comment (non-fatal)
+                ig_story_status = "Skipped (non-peak slot)"
+                ig_comment_status = "Skipped"
+                if ig_media_id:
+                    try:
+                        cmt_id = post_instagram_initial_comment(ig_media_id, ig_token, cta_keyword)
+                        ig_comment_status = f"Posted (`{cmt_id}`)" if cmt_id else "Posted"
+                    except Exception as e_cmt:
+                        logger.warning(f"Non-fatal initial CTA comment warning: {e_cmt}")
+                        ig_comment_status = f"Skipped ({str(e_cmt)[:60]})"
+
+                    publish_all_stories = os.getenv("IG_STORY_ALL_SLOTS", "").strip().lower() == "true"
+                    if row_slot in STORY_TEASER_SLOTS or publish_all_stories:
+                        try:
+                            story_id = publish_to_instagram_story_teaser(
+                                ig_user_id=ig_user_id,
+                                access_token=ig_token,
+                                row_id=row_id,
+                                niche=niche,
+                                topic_title=topic_title,
+                                cta_keyword=cta_keyword,
+                                cover_url=cover_url
+                            )
+                            ig_story_status = f"Posted (`{story_id}`)" if story_id else "Skipped"
+                        except Exception as e_story:
+                            logger.warning(f"Non-fatal Instagram Story teaser warning: {e_story}")
+                            ig_story_status = f"Failed ({str(e_story)[:60]})"
+
                 # 5. Purge Cloudinary Temporary Buffer (Zero storage left behind)
                 delete_from_cloudinary(cloudinary_public_id, resource_type="video")
                 if cloudinary_public_id:
@@ -607,15 +818,27 @@ def handle_action(action: str, row_id: str):
                 status_committed = True
 
                 # 7. Notify Operator with Live Links
-                drive_link_str = f"[View on Drive]({web_view_link})" if web_view_link else f"`{drive_id}`"
+                if web_view_link:
+                    drive_link_str = f"[View on Drive]({web_view_link}) (`{drive_id}`)"
+                elif drive_id:
+                    drive_link_str = f"`{drive_id}`"
+                elif drive_error:
+                    drive_link_str = f"Failed ({drive_error[:100]})"
+                else:
+                    drive_link_str = "Not Archived"
                 ig_status_str = f"`{ig_media_id}`" if ig_media_id else "Skipped (Not Configured)"
+                ig_growth_lines = (
+                    f"📲 *IG Story Teaser:* {ig_story_status}\n"
+                    f"💬 *IG CTA Comment:* {ig_comment_status}\n"
+                ) if ig_media_id else ""
                 confirmation_msg = (
                     f"🚀 *PUBLISHED LIVE TO ALL PLATFORMS!*\n\n"
                     f"📌 *Niche:* `{niche}`\n"
                     f"🏷️ *Title:* *{topic_title}*\n\n"
                     f"📺 *YouTube Shorts:* https://youtube.com/shorts/{yt_id}\n"
-                    f"📸 *Instagram Reel ID:* {ig_status_str}\n\n"
-                    f"💾 *5 TB Google Drive Archive:* {drive_link_str} (`{drive_id}`)\n"
+                    f"📸 *Instagram Reel ID:* {ig_status_str}\n"
+                    f"{ig_growth_lines}\n"
+                    f"💾 *5 TB Google Drive Archive:* {drive_link_str}\n"
                     f"🧹 *Cloudinary Buffer:* Purged (0 MB used)"
                 )
                 send_telegram_feedback(confirmation_msg)
