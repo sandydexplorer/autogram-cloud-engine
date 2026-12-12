@@ -1,9 +1,8 @@
 name: 03 Daily 10 PM IST Engagement Digest
 
 on:
-  schedule:
-    # 10:00 PM IST (16:30 UTC)
-    - cron: '30 16 * * *'
+  repository_dispatch:
+    types: [engagement_digest]
   workflow_dispatch:
     inputs:
       silent_if_empty:

@@ -1,14 +1,18 @@
 name: 01 Daily Off-Peak Pre-Render Engine
 
 on:
-  schedule:
-    # Primary off-peak global low-traffic window: 04:17 AM IST (22:47 UTC)
-    - cron: '47 22 * * *'
-    # Backup safety cron: 05:53 AM IST (00:23 UTC) — idempotently skips already-rendered slots,
-    # and automatically rescues any slot missed or delayed by GitHub Actions before 07:00 AM IST.
-    - cron: '23 0 * * *'
+  repository_dispatch:
+    types: [prerender_batch]
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Run Mode (single video vs full 12-video daily batch)'
+        required: true
+        default: 'single'
+        type: choice
+        options:
+          - single
+          - batch_all
       niche:
         description: 'Target Niche Pair (for immediate single-video render)'
         required: true
@@ -43,11 +47,11 @@ on:
           - night
 
 jobs:
-  # Scheduled Off-Peak Batch: 3 parallel runners (1 per niche), each sequentially rendering all 4 daily slots.
-  # Zero clock-window math -> impossible to slip into the wrong niche.
+  # Scheduled Off-Peak Batch (triggered instantly via Cloudflare Cron -> repository_dispatch):
+  # 3 parallel runners (1 per niche), each sequentially rendering all 4 daily slots.
   # Sequential per niche -> Google Sheet 30-title deduplication guarantees 4 distinct topics per niche.
   pre_render_batch:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'batch_all')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -149,7 +153,7 @@ jobs:
 
   # Manual Trigger: renders 1 video for the selected niche/style (immediate Telegram notification by default).
   manual_single_render:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode != 'batch_all'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 

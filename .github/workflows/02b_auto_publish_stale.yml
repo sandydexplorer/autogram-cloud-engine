@@ -1,10 +1,8 @@
 name: 02b 30-Min Review Timer & Auto-Publish
 
 on:
-  schedule:
-    # Runs every 30 minutes (:05 and :35 past every hour), including exact slot auto-publish times:
-    # 07:35 AM, 12:35 PM, 06:35 PM, 09:35 PM IST — and catches delayed/manual notifications within 30-35 min.
-    - cron: '5,35 * * * *'
+  repository_dispatch:
+    types: [autopublish_check]
   workflow_dispatch:
     inputs:
       slot:
@@ -79,7 +77,11 @@ jobs:
           YT_REFRESH_TOKEN_3: ${{ secrets.YT_REFRESH_TOKEN_3 }}
           YT_REFRESH_TOKEN_2_BACKUP: ${{ secrets.YT_REFRESH_TOKEN_2_BACKUP }}
         run: |
-          GRACE_MIN="${{ github.event.inputs.grace_minutes || '30' }}"
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            GRACE_MIN="${{ github.event.client_payload.grace_minutes || '30' }}"
+          else
+            GRACE_MIN="${{ github.event.inputs.grace_minutes || '30' }}"
+          fi
           DRY_FLAG=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             DRY_FLAG="--dry-run"

@@ -339,7 +339,14 @@ def update_content_schedule_status(
     if error_log:
         ws.update_cell(row_number, 20, error_log)
     if notified_utc:
-        ws.update_cell(row_number, 25, notified_utc)
+        try:
+            curr_cols = getattr(ws, "col_count", 24)
+            if isinstance(curr_cols, int) and curr_cols < 25:
+                logger.info(f"Expanding Content_Schedule grid from {curr_cols} to 25 columns for Notified_UTC...")
+                ws.add_cols(25 - curr_cols)
+            ws.update_cell(row_number, 25, notified_utc)
+        except Exception as col_err:
+            logger.warning(f"Could not write Notified_UTC to column 25 (Y{row_number}): {col_err}")
 
 
 def get_queued_rows_for_slot(

@@ -1,15 +1,8 @@
 name: 01b Synchronized Telegram Batch Notifier
 
 on:
-  schedule:
-    # Morning Batch (Stock - all 3 niches): 07:00 AM IST
-    - cron: '30 1 * * *'
-    # Midday Batch (Whiteboard - all 3 niches): 12:00 PM IST
-    - cron: '30 6 * * *'
-    # Evening Batch (Stock - all 3 niches): 06:00 PM IST
-    - cron: '30 12 * * *'
-    # Night Batch (Stock - all 3 niches): 09:00 PM IST
-    - cron: '30 15 * * *'
+  repository_dispatch:
+    types: [notify_batch]
   workflow_dispatch:
     inputs:
       slot:
@@ -53,6 +46,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             SELECTED_SLOT="${{ github.event.inputs.slot }}"
+          elif [ "${{ github.event_name }}" = "repository_dispatch" ] && [ -n "${{ github.event.client_payload.slot }}" ]; then
+            SELECTED_SLOT="${{ github.event.client_payload.slot }}"
           else
             UTC_H=$(date -u +%H | sed 's/^0*//')
             UTC_M=$(date -u +%M | sed 's/^0*//')

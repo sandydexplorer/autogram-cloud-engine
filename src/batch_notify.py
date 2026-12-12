@@ -22,7 +22,8 @@ import requests
 
 from storage_utils import (
     get_queued_rows_for_slot,
-    update_content_schedule_status
+    update_content_schedule_status,
+    has_today_slot_entry
 )
 try:
     from telegram_utils import send_telegram_approval, send_telegram_banner
@@ -86,7 +87,10 @@ def notify_slot(slot: str, quiet_if_empty: bool = False) -> int:
 
     if not selected_rows:
         logger.warning(f"No QUEUED_{slot_clean.upper()} rows found in Content_Schedule.")
-        if not quiet_if_empty:
+        already_handled_today = any(has_today_slot_entry(n, slot_clean) for n in CANONICAL_NICHES)
+        if already_handled_today:
+            logger.info(f"Slot '{slot_clean}' already has notified/published rows today; skipping empty-queue warning.")
+        elif not quiet_if_empty:
             send_telegram_banner(
                 f"⚠️ *{SLOT_DISPLAY.get(slot_clean, slot_clean.upper())}*\n\n"
                 f"No pre-rendered videos were found in the queue (`QUEUED_{slot_clean.upper()}`). "
