@@ -15,8 +15,10 @@ Cloud Storage & Persistence Handlers for AutoGram Cloud Engine:
 import os
 import sys
 import json
+import time
+import random
 import logging
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Callable, TypeVar
 
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
@@ -262,23 +264,72 @@ def archive_to_google_drive(file_path: str, niche: str, custom_filename: Optiona
 
 
 # ------------------------------------------------------------------------------
-# 4. Master Google Sheet Helpers
+# 4. Master Google Sheet Helpers (With Transient 5xx / 429 Retry & Backoff)
 # ------------------------------------------------------------------------------
+T = TypeVar("T")
+TRANSIENT_GSHEETS_CODES = {429, 500, 502, 503, 504}
+
+
+def _is_transient_sheets_error(err: Exception) -> bool:
+    """Detects transient Google Sheets HTTP 429/5xx or network errors safe to retry."""
+    if isinstance(err, (ConnectionError, TimeoutError)):
+        return True
+    resp = getattr(err, "response", None)
+    status_code = getattr(resp, "status_code", None)
+    if status_code in TRANSIENT_GSHEETS_CODES:
+        return True
+    msg = str(err).lower()
+    if any(code in msg for code in ("[503]", "[502]", "[504]", "[500]", "[429]", "unavailable", "rate limit", "quota", "timed out", "connection reset")):
+        return True
+    return False
+
+
+def _retry_gspread_call(fn: Callable[[], T], op_name: str = "Google Sheets call", max_attempts: int = 4) -> T:
+    """Executes a Google Sheets operation with exponential backoff + jitter on transient 5xx/429 failures."""
+    last_err: Optional[Exception] = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except Exception as err:
+            last_err = err
+            if attempt >= max_attempts or not _is_transient_sheets_error(err):
+                raise
+            delay = (2.0 ** attempt) + random.uniform(0.1, 1.0)
+            logger.warning(
+                f"{op_name} hit transient error (attempt {attempt}/{max_attempts}): {err}. "
+                f"Retrying in {delay:.1f}s..."
+            )
+            time.sleep(delay)
+    raise last_err  # type: ignore[misc]
+
+
 def get_master_spreadsheet():
-    """Opens the master spreadsheet by GOOGLE_SHEET_ID."""
+    """Opens the master spreadsheet by GOOGLE_SHEET_ID with automatic transient error retries."""
     sheet_id = os.getenv("GOOGLE_SHEET_ID")
     if not sheet_id:
         raise ValueError("GOOGLE_SHEET_ID is not configured.")
-    gc = get_gspread_client()
-    return gc.open_by_key(sheet_id)
+
+    def _open():
+        gc = get_gspread_client()
+        return gc.open_by_key(sheet_id)
+
+    return _retry_gspread_call(_open, op_name="open_master_spreadsheet")
+
+
+def get_all_sheet_rows(worksheet_name: str = "Content_Schedule") -> List[List[str]]:
+    """Reads all rows from a Master Sheet tab with automatic transient error retries."""
+    def _read():
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet(worksheet_name)
+        return ws.get_all_values()
+
+    return _retry_gspread_call(_read, op_name=f"read_{worksheet_name}")
 
 
 def get_last_30_titles(niche: str) -> List[str]:
     """Reads the last 30 Topic_Title entries for a niche to prevent duplicates."""
     try:
-        sh = get_master_spreadsheet()
-        ws = sh.worksheet("Content_Schedule")
-        all_records = ws.get_all_values()
+        all_records = get_all_sheet_rows("Content_Schedule")
         if len(all_records) <= 1:
             return []
 
@@ -291,17 +342,18 @@ def get_last_30_titles(niche: str) -> List[str]:
 
 
 def append_content_schedule_row(row_data: List[Any]):
-    """Appends a row to Content_Schedule tab."""
-    sh = get_master_spreadsheet()
-    ws = sh.worksheet("Content_Schedule")
-    ws.append_row(row_data, value_input_option="USER_ENTERED")
+    """Appends a row to Content_Schedule tab with automatic transient error retries."""
+    def _append():
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Content_Schedule")
+        ws.append_row(row_data, value_input_option="USER_ENTERED")
+
+    _retry_gspread_call(_append, op_name="append_content_schedule_row")
 
 
 def find_row_by_post_id(post_id: str) -> Optional[Dict[str, Any]]:
     """Locates a row by Post_ID and returns its 1-based index and values."""
-    sh = get_master_spreadsheet()
-    ws = sh.worksheet("Content_Schedule")
-    all_values = ws.get_all_values()
+    all_values = get_all_sheet_rows("Content_Schedule")
 
     for idx, row in enumerate(all_values):
         if row and row[0] == post_id:
@@ -322,31 +374,36 @@ def update_content_schedule_status(
     telegram_msg_id: str = "",
     notified_utc: str = ""
 ):
-    """Updates status, Telegram message ID, Notified_UTC, and platform IDs on a given row."""
-    sh = get_master_spreadsheet()
-    ws = sh.worksheet("Content_Schedule")
+    """Updates status, Telegram message ID, Notified_UTC, and platform IDs on a given row with retries."""
+    def _update():
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Content_Schedule")
 
-    # Column 12: Status
-    ws.update_cell(row_number, 12, status)
-    if telegram_msg_id:
-        ws.update_cell(row_number, 13, str(telegram_msg_id))
-    if drive_id:
-        ws.update_cell(row_number, 17, drive_id)
-    if yt_id:
-        ws.update_cell(row_number, 18, yt_id)
-    if ig_id:
-        ws.update_cell(row_number, 19, ig_id)
-    if error_log:
-        ws.update_cell(row_number, 20, error_log)
-    if notified_utc:
-        try:
-            curr_cols = getattr(ws, "col_count", 24)
-            if isinstance(curr_cols, int) and curr_cols < 25:
-                logger.info(f"Expanding Content_Schedule grid from {curr_cols} to 25 columns for Notified_UTC...")
-                ws.add_cols(25 - curr_cols)
-            ws.update_cell(row_number, 25, notified_utc)
-        except Exception as col_err:
-            logger.warning(f"Could not write Notified_UTC to column 25 (Y{row_number}): {col_err}")
+        # Column 12: Status
+        ws.update_cell(row_number, 12, status)
+        if telegram_msg_id:
+            ws.update_cell(row_number, 13, str(telegram_msg_id))
+        if drive_id:
+            ws.update_cell(row_number, 17, drive_id)
+        if yt_id:
+            ws.update_cell(row_number, 18, yt_id)
+        if ig_id:
+            ws.update_cell(row_number, 19, ig_id)
+        if error_log:
+            ws.update_cell(row_number, 20, error_log)
+        if notified_utc:
+            try:
+                curr_cols = getattr(ws, "col_count", 24)
+                if isinstance(curr_cols, int) and curr_cols < 25:
+                    logger.info(f"Expanding Content_Schedule grid from {curr_cols} to 25 columns for Notified_UTC...")
+                    ws.add_cols(25 - curr_cols)
+                ws.update_cell(row_number, 25, notified_utc)
+            except Exception as col_err:
+                if _is_transient_sheets_error(col_err):
+                    raise
+                logger.warning(f"Could not write Notified_UTC to column 25 (Y{row_number}): {col_err}")
+
+    _retry_gspread_call(_update, op_name=f"update_status_row_{row_number}")
 
 
 def get_queued_rows_for_slot(
@@ -362,9 +419,7 @@ def get_queued_rows_for_slot(
     target_status = f"QUEUED_{slot.strip().upper()}"
     ordered_niches = niche_order or ["desi_fitness", "indian_finance", "ai_workflows"]
 
-    sh = get_master_spreadsheet()
-    ws = sh.worksheet("Content_Schedule")
-    all_values = ws.get_all_values()
+    all_values = get_all_sheet_rows("Content_Schedule")
 
     by_niche: Dict[str, List[Dict[str, Any]]] = {}
     for idx, row in enumerate(all_values[1:], start=2):
@@ -403,9 +458,7 @@ def has_today_slot_entry(niche: str, slot: str) -> bool:
     active_statuses = {queued_status, "PENDING_APPROVAL", "PUBLISHING", "PUBLISHED", "PARTIAL_PUBLISH"}
 
     try:
-        sh = get_master_spreadsheet()
-        ws = sh.worksheet("Content_Schedule")
-        all_values = ws.get_all_values()
+        all_values = get_all_sheet_rows("Content_Schedule")
         for row in all_values[1:]:
             if len(row) < 12:
                 continue
@@ -430,9 +483,7 @@ def get_token_for_niche(niche: str) -> Dict[str, str]:
     user_id = ""
 
     try:
-        sh = get_master_spreadsheet()
-        ws = sh.worksheet("Config_Tokens")
-        rows = ws.get_all_values()
+        rows = get_all_sheet_rows("Config_Tokens")
         for r in rows[1:]:
             if r and r[0] == niche:
                 user_id = r[1] if len(r) > 1 else ""
@@ -459,24 +510,26 @@ def get_token_for_niche(niche: str) -> Dict[str, str]:
 
 
 def update_refreshed_token_in_sheet(niche: str, user_id: str, new_token: str, expiry_days: int = 60):
-    """Saves the auto-refreshed token to the Config_Tokens tab."""
-    sh = get_master_spreadsheet()
-    ws = sh.worksheet("Config_Tokens")
-    rows = ws.get_all_values()
-
+    """Saves the auto-refreshed token to the Config_Tokens tab with retries."""
     from datetime import datetime, timezone
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    target_row = None
-    for idx, r in enumerate(rows):
-        if r and r[0] == niche:
-            target_row = idx + 1
-            break
+    def _save():
+        sh = get_master_spreadsheet()
+        ws = sh.worksheet("Config_Tokens")
+        rows = ws.get_all_values()
 
-    if target_row:
-        # Schema: Niche, IG_User_ID, IG_Access_Token, Last_Refreshed_UTC, Expiry_Days, Status
-        ws.update(f"A{target_row}:F{target_row}", [[niche, user_id, new_token, now_utc, str(expiry_days), "ACTIVE"]])
-    else:
-        ws.append_row([niche, user_id, new_token, now_utc, str(expiry_days), "ACTIVE"])
+        target_row = None
+        for idx, r in enumerate(rows):
+            if r and r[0] == niche:
+                target_row = idx + 1
+                break
 
+        if target_row:
+            # Schema: Niche, IG_User_ID, IG_Access_Token, Last_Refreshed_UTC, Expiry_Days, Status
+            ws.update(f"A{target_row}:F{target_row}", [[niche, user_id, new_token, now_utc, str(expiry_days), "ACTIVE"]])
+        else:
+            ws.append_row([niche, user_id, new_token, now_utc, str(expiry_days), "ACTIVE"])
+
+    _retry_gspread_call(_save, op_name=f"update_refreshed_token_{niche}")
     logger.info(f"Updated persistent Instagram token in Google Sheet for niche '{niche}'.")

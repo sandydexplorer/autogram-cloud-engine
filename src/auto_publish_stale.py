@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 import requests
 
 from storage_utils import (
+    get_all_sheet_rows,
     get_master_spreadsheet,
     update_content_schedule_status
 )
@@ -148,9 +149,7 @@ def run_auto_publish(
     else:
         target_slots = []
 
-    sh = get_master_spreadsheet()
-    ws = sh.worksheet("Content_Schedule")
-    rows = ws.get_all_values()
+    rows = get_all_sheet_rows("Content_Schedule")
 
     if len(rows) <= 1:
         logger.info("Content_Schedule is empty; nothing to auto-publish.")
